@@ -1,0 +1,174 @@
+import re
+
+import pytest
+from starlette.testclient import TestClient
+
+from fake_proxmox import TOKEN
+from pbo.auth import hash_password
+from pbo.web import create_app
+
+PASSWORD = "una clave larga"
+BOT = "123456:" + "A" * 35
+
+
+@pytest.fixture
+def site(w):
+    w.store.secrets["password"] = hash_password(PASSWORD)
+    app = create_app(w.store, w.service)
+    w.app = app
+    with TestClient(app, follow_redirects=True) as c:
+        yield c
+
+
+def login(c, password=PASSWORD, **kw):
+    return c.post("/entrar", data={"username": "admin", "password": password}, **kw)
+
+
+def csrf(c, path="/"):
+    return re.search(r'name="csrf" value="([^"]+)"', c.get(path).text)[1]
+
+
+def post(c, path, **data):
+    return c.post(path, data={"csrf": csrf(c), **data})
+
+
+def test_everything_needs_login(site, w):
+    for r in w.app.routes:
+        path = getattr(r, "path", "")
+        if path in ("/entrar", "/static"):
+            continue
+        path = path.replace("{vmid}", "100").replace("{job_id}", "x")
+        for method in r.methods - {"HEAD"}:
+            resp = site.request(method, path, follow_redirects=False)
+            assert resp.status_code in (303, 401), (method, path, resp.status_code)
+            assert resp.status_code == 401 or resp.headers["location"] == "/entrar"
+
+
+def test_posts_need_the_page_token(site, w):
+    login(site)
+    for r in w.app.routes:
+        if "POST" in (getattr(r, "methods", None) or ()) and r.path != "/entrar":
+            path = r.path.replace("{vmid}", "100").replace("{job_id}", "x")
+            assert site.post(path, data={}).status_code == 403, path
+
+
+def test_lock_after_five_failures(site, w):
+    for _ in range(5):
+        assert login(site, "mala").status_code == 401
+    assert login(site).status_code == 429
+    w.app.state.auth.clock = lambda: __import__("time").time() + 16 * 60
+    assert login(site).status_code == 200
+
+
+def test_pages_render_and_hide_secrets(site, w):
+    w.store.secrets["telegram_token"] = BOT
+    w.pve.guest(100, "<b>web</b>", running=True)
+    w.pve.backup(100, 3), w.pve.backup(100, 5)
+    w.service.refresh(), w.service.review(), w.work()
+    login(site)
+    for path in ("/", "/copias", "/historial", "/historial?vmid=100", "/auditoria", "/ajustes", "/ajustes?huella=1"):
+        r = site.get(path)
+        assert r.status_code == 200, path
+        assert TOKEN not in r.text and BOT not in r.text and "scrypt$" not in r.text and "BEGIN CERT" not in r.text
+        assert "<b>web" not in r.text
+        assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+
+
+def test_secrets_never_reach_the_audit(site, w):
+    login(site)
+    new = "99999999-aaaa-bbbb-cccc-dddddddddddd"
+    p = w.store.settings["proxmox"]
+    post(site, "/ajustes/proxmox", host=p["host"], port=str(p["port"]), token_id=p["token_id"], token=new, tls="huella")
+    post(site, "/ajustes/telegram", token=BOT, chat_id="5", enabled="1")
+    assert w.store.secrets["proxmox_token"] == new and w.store.secrets["telegram_token"] == BOT
+    for f in w.folder.glob("*"):
+        if not f.name.startswith("claves.json"):
+            assert new not in f.read_text() and BOT not in f.read_text(), f
+
+
+def test_token_is_not_sent_to_another_server(site, w):
+    login(site)
+    r = post(site, "/ajustes/proxmox", host="otro.example", port="8006", token_id="copias@pve!app", token="", tls="huella")
+    assert "escribe otra vez la clave" in r.text and w.store.settings["proxmox"]["host"] == "127.0.0.1"
+
+
+def test_first_setup_from_the_panel(site, w):
+    p = w.store.settings["proxmox"]
+    port = p["port"]
+    p.update(host="", cert_pem="", storage="", token_id="")
+    w.store.secrets["proxmox_token"] = ""
+    w.pve.guest(100, "a")
+    login(site)
+    post(site, "/ajustes/proxmox", host="127.0.0.1", port=str(port), token_id="copias@pve!app", token=TOKEN, tls="huella")
+    page = site.get("/ajustes").text
+    print_ = re.search(r'name="fingerprint" value="([^"]+)"', page)[1]
+    assert "Guardado" in post(site, "/ajustes/huella", fingerprint=print_).text
+    assert "Conexión correcta" in post(site, "/ajustes/probar").text
+    assert "Guardado" in post(site, "/ajustes/almacenamiento", storage="nube").text
+    post(site, "/actualizar")
+    assert "Se copiar" in site.get("/").text
+
+
+def test_manual_copy_and_machine_settings(site, w):
+    w.pve.guest(100, "a")
+    w.service.refresh()
+    login(site)
+    assert "añadida a la cola" in post(site, "/maquinas/100/copiar", protected="1").text
+    w.work()
+    assert w.pve.backups[w.of(100)[0]]["protected"]
+    assert "protegida" in site.get("/copias").text
+    assert "Quítale antes" in post(site, "/copias/borrar", volid=w.of(100)[0]).text
+    post(site, "/copias/proteger", volid=w.of(100)[0], protected="0")
+    assert "Copia borrada" in post(site, "/copias/borrar", volid=w.of(100)[0]).text
+    assert not w.of(100)
+    post(site, "/maquinas/100/ajustes", excluded="1", frequency_days="2")
+    assert w.store.settings["machines"]["100/a"] == {"excluded": True, "frequency_days": 2}
+    who = {e["action"]: e["who"] for e in w.store.audit_log.last()}
+    assert who["pedir copia protegida"] == who["borrar copia a mano"] == "admin"
+
+
+def test_real_mode_needs_confirmation(site, w):
+    w.store.settings["mode"] = "simulacion"
+    login(site)
+    assert "marca la casilla" in post(site, "/ajustes/modo", mode="real").text
+    assert w.store.settings["mode"] == "simulacion"
+    post(site, "/ajustes/modo", mode="real", confirm="1")
+    assert w.store.settings["mode"] == "real"
+
+
+def test_bad_values_are_explained(site, w):
+    login(site)
+    good = dict(time="04:00", timezone="Europe/Madrid", weekdays="1", frequency_days="3", retry_minutes="5, 10")
+    for bad in ({"time": "25:00"}, {"timezone": "Marte"}, {"frequency_days": "0"}, {"retry_minutes": "a"}, {"weekdays": "9"}):
+        assert 'role="alert"' in post(site, "/ajustes/horario", **{**good, **bad}).text, bad
+    assert "Guardado" in post(site, "/ajustes/horario", **good).text
+    assert w.store.settings["schedule"] == {"time": "04:00", "weekdays": [1], "timezone": "Europe/Madrid"}
+
+
+def test_password_change_closes_sessions(site, w):
+    login(site)
+    base = dict(username="admin", port="8080", trusted_proxy="")
+    r = post(site, "/ajustes/panel", **base, current_password="no", new_password="otra clave larga", repeat_password="otra clave larga")
+    assert "contraseña actual" in r.text
+    post(site, "/ajustes/panel", **base, current_password=PASSWORD, new_password="otra clave larga", repeat_password="otra clave larga")
+    assert site.get("/", follow_redirects=False).status_code == 303
+    assert login(site, "otra clave larga").status_code == 200
+
+
+def test_forged_address_is_ignored(site, w):
+    login(site, "mala", headers={"X-Forwarded-For": "1.2.3.4"})
+    assert w.store.audit_log.last(1)[0]["ip"] == "testclient"
+    w.store.settings["panel"]["trusted_proxy"] = "testclient"
+    login(site, "mala", headers={"X-Forwarded-For": "9.9.9.9, 1.2.3.4"})
+    assert w.store.audit_log.last(1)[0]["ip"] == "1.2.3.4"
+
+
+def test_telegram_failure_hides_the_key_and_blocks_nothing(w):
+    from pbo.notify import Notifier
+    w.store.settings["telegram"] = {"enabled": True, "chat_id": "5"}
+    w.store.secrets["telegram_token"] = BOT
+    n = Notifier(w.store, api="http://127.0.0.1:9")
+    n.send("hola")
+    n.pending.join()
+    e = w.last("aviso")
+    assert "No se envió" in e["detail"] and BOT not in str(e)

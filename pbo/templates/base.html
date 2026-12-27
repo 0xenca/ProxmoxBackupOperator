@@ -1,0 +1,37 @@
+{% from "_macros.html" import csrf_field, badge %}
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Copias{% endblock %} · Gestor de copias</title>
+<link rel="stylesheet" href="/static/estilo.css?v={{ version }}">
+<link rel="icon" href="/static/icono.svg">
+<script src="/static/panel.js?v={{ version }}" defer></script>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <strong>Gestor de copias</strong>
+    <form method="post" action="/salir">{{ csrf_field(csrf) }}<button class="link">Salir</button></form>
+  </div>
+  <nav>
+    {% for id, url, label in [('maquinas','/','Máquinas'),('copias','/copias','Copias'),('historial','/historial','Historial'),('auditoria','/auditoria','Auditoría'),('ajustes','/ajustes','Ajustes')] %}
+    <a href="{{ url }}"{% if tab == id %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+</header>
+<main>
+  {% if settings.mode != 'real' %}
+  <p class="notice sim"><strong>{{ 'Modo simulación.' if settings.mode == 'simulacion' else 'Modo prueba.' }}</strong>
+    {{ 'La app enseña lo que haría, pero no copia, no borra y no cambia nada en Proxmox.' if settings.mode == 'simulacion' else 'Solo actúa de verdad en: ' ~ settings.test_machines|join(', ') ~ '. El resto se simula.' }}</p>
+  {% endif %}
+  {% if ok %}<p class="notice good" role="status">{{ ok }}</p>{% endif %}
+  {% if error %}<p class="notice bad" role="alert">{{ error }}</p>{% endif %}
+  {% if not configured %}<p class="notice warn">Falta conectar con Proxmox. Hazlo en <a href="/ajustes">Ajustes</a>.</p>
+  {% elif connection.ok == false %}<p class="notice bad"><strong>Sin conexión desde el {{ connection.since|when }}.</strong> {{ connection.error }}. Los datos de abajo pueden ser antiguos y no se copiará nada hasta que vuelva.</p>{% endif %}
+  {% block main %}{% endblock %}
+</main>
+<footer>Versión {{ version }}</footer>
+</body>
+</html>

@@ -1,0 +1,539 @@
+"""El panel web."""
+
+import hmac
+import re
+import socket
+from pathlib import Path
+from urllib.parse import quote
+from zoneinfo import available_timezones
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from . import __version__, auth as authlib, proxmox, rules
+from .auth import Auth
+from .notify import send_telegram
+from .proxmox import ProxmoxError, WriteBlocked
+from .service import NotAllowed
+
+HERE = Path(__file__).parent
+COOKIE = "pbo_session"
+MODES = {"simulacion": "Simulación", "prueba": "Prueba con máquinas elegidas", "real": "Real"}
+WEEKDAYS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
+                               "img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin",
+    "Cache-Control": "no-store",
+}
+
+
+class LoginNeeded(Exception):
+    pass
+
+
+class BadToken(Exception):
+    pass
+
+
+def human_size(n: float) -> str:
+    for unit in ("B", "KB", "MB"):
+        if n < 1000:
+            return f"{n:.0f} {unit}"
+        n /= 1000
+    return f"{n:.1f} GB" if n < 1000 else f"{n / 1000:.1f} TB"
+
+
+def human_time(seconds: float) -> str:
+    m = max(0, round(seconds / 60))
+    return f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
+
+
+def create_app(store, service, on_restart=lambda: None) -> FastAPI:
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    auth = Auth()
+    app.state.auth = auth
+    templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.filters.update(size=human_size, duration=human_time,
+                                 when=lambda ts: rules.when(ts, service.tz) if ts else "—")
+    templates.env.globals.update(version=__version__, modes=MODES, weekdays=WEEKDAYS)
+
+    # --- Acceso ----------------------------------------------------------------
+
+    def client_ip(request: Request) -> str:
+        peer = request.client.host if request.client else "?"
+        trusted = store.settings["panel"]["trusted_proxy"]
+        if trusted and peer == trusted:
+            # Solo se cree la última dirección, la que añade el propio nginx.
+            forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+            return forwarded or peer
+        return peer
+
+    def user(request: Request) -> dict:
+        s = auth.session(request.cookies.get(COOKIE))
+        if not s:
+            raise LoginNeeded
+        return s
+
+    async def form(request: Request, session: dict = Depends(user)):
+        data = await request.form()
+        if not hmac.compare_digest(str(data.get("csrf", "")).encode(), session["csrf"].encode()):
+            raise BadToken
+        return data
+
+    @app.middleware("http")
+    async def headers(request: Request, call_next):
+        response = await call_next(request)
+        for k, v in SECURITY_HEADERS.items():
+            if k != "Cache-Control" or not request.url.path.startswith("/static"):
+                response.headers[k] = v
+        return response
+
+    @app.exception_handler(LoginNeeded)
+    async def _login_needed(request, exc):
+        if request.url.path == "/estado":
+            return JSONResponse({"login": True}, status_code=401)
+        return RedirectResponse("/entrar", 303)
+
+    @app.exception_handler(BadToken)
+    async def _bad_token(request, exc):
+        return HTMLResponse("La página había caducado. Vuelve atrás, recárgala y repite la acción.", 403)
+
+    def page(request: Request, name: str, session: dict, **ctx):
+        with store.lock:
+            state = store.state
+            base = {"session": session, "csrf": session["csrf"], "settings": store.settings,
+                    "connection": state["connection"], "current": state["current"], "queue": list(state["queue"]),
+                    "configured": service.configured(), "refreshed_at": service.refreshed_at,
+                    "ok": request.query_params.get("ok"), "error": request.query_params.get("error")}
+            return templates.TemplateResponse(request, name, {**base, **ctx})
+
+    def back(path: str, ok: str = "", error: str = "") -> RedirectResponse:
+        query = f"?ok={quote(ok)}" if ok else f"?error={quote(error)}" if error else ""
+        return RedirectResponse(path + query, 303)
+
+    def act(request, session, path, action, target, fn, ok):
+        """Ejecuta algo pedido desde el panel y lo deja en la auditoría, salga bien o mal."""
+        try:
+            fn()
+        except (NotAllowed, ProxmoxError, WriteBlocked) as e:
+            store.audit(session["user"], action, target, "error", str(e), client_ip(request))
+            return back(path, error=str(e))
+        store.audit(session["user"], action, target, ip=client_ip(request))
+        return back(path, ok=ok)
+
+    @app.get("/entrar")
+    def login_page(request: Request):
+        if auth.session(request.cookies.get(COOKIE)):
+            return RedirectResponse("/", 303)
+        return templates.TemplateResponse(request, "entrar.html", {"error": None})
+
+    @app.post("/entrar")
+    def login(request: Request, data=Depends(_raw_form)):
+        ip = client_ip(request)
+        wait = auth.locked_for(ip)
+        name, password = str(data.get("username", ""))[:100], str(data.get("password", ""))[:1000]
+        if wait:
+            error = f"Demasiados intentos. Prueba otra vez dentro de {max(1, round(wait / 60))} minutos."
+            return templates.TemplateResponse(request, "entrar.html", {"error": error}, status_code=429)
+        valid = authlib.check_password(password, store.secrets["password"])
+        if not (hmac.compare_digest(name.encode(), store.settings["panel"]["username"].encode()) and valid):
+            auth.failed(ip)
+            store.audit("desconocido", "iniciar sesión", "", "rechazado", ip=ip)
+            return templates.TemplateResponse(request, "entrar.html", {"error": "Usuario o contraseña incorrectos."},
+                                              status_code=401)
+        token = auth.open(name, ip)
+        store.audit(name, "iniciar sesión", ip=ip)
+        response = RedirectResponse("/", 303)
+        peer = request.client.host if request.client else ""
+        https = request.url.scheme == "https" or (peer and peer == store.settings["panel"]["trusted_proxy"]
+                                                  and request.headers.get("x-forwarded-proto") == "https")
+        response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=bool(https),
+                            max_age=authlib.SESSION_SECONDS)
+        return response
+
+    @app.post("/salir")
+    def logout(request: Request, session=Depends(user), data=Depends(form)):
+        auth.close(request.cookies.get(COOKIE))
+        store.audit(session["user"], "cerrar sesión", ip=client_ip(request))
+        response = RedirectResponse("/entrar", 303)
+        response.delete_cookie(COOKIE)
+        return response
+
+    # --- Máquinas -----------------------------------------------------------------
+
+    @app.get("/")
+    def machines(request: Request, session=Depends(user)):
+        rows = []
+        with store.lock:
+            for m in service.machines:
+                d, copy = service.decision(m)
+                excluded, days = service.machine_settings(m["key"])
+                own = store.settings["machines"].get(m["key"], {}).get("frequency_days")
+                rows.append({**m, "decision": d, "last_copy": copy, "excluded": excluded, "days": days, "own_days": own,
+                             "acts": service.may_act(m["vmid"], m["name"]),
+                             "copying": (store.state["current"] or {}).get("vmid") == m["vmid"]})
+        return page(request, "maquinas.html", session, rows=rows, next_review=service.next_review(), tab="maquinas")
+
+    @app.get("/estado")
+    def status(session=Depends(user)):
+        with store.lock:
+            cur = store.state["current"]
+            return {"v": [service.refreshed_at, cur and [cur["id"], cur["attempt"]], len(store.state["queue"]),
+                          store.state["connection"]["ok"], store.settings["mode"]]}
+
+    @app.post("/actualizar")
+    def refresh(request: Request, session=Depends(user), data=Depends(form)):
+        if not service.configured():
+            return back("/", error="Falta configurar la conexión en Ajustes.")
+        return back("/", ok="Datos actualizados.") if service.refresh() else back("/")
+
+    @app.post("/revisar")
+    def review(request: Request, session=Depends(user), data=Depends(form)):
+        def run():
+            if not service.configured() or not service.refresh():
+                raise NotAllowed("No se puede revisar sin conexión con Proxmox y con la nube.")
+            service.review(session["user"])
+        return act(request, session, "/", "revisar ahora", "", run, "Revisión hecha. El detalle está en el historial.")
+
+    @app.post("/maquinas/{vmid}/copiar")
+    def copy_now(vmid: int, request: Request, session=Depends(user), data=Depends(form)):
+        protected = data.get("protected") == "1"
+        return act(request, session, "/", "pedir copia" + (" protegida" if protected else ""), vmid,
+                   lambda: service.copy_now(vmid, session["user"], protected), "Copia añadida a la cola.")
+
+    @app.post("/maquinas/{vmid}/ajustes")
+    def machine_settings(vmid: int, request: Request, session=Depends(user), data=Depends(form)):
+        def run():
+            raw = str(data.get("frequency_days", "")).strip()
+            if raw and not (raw.isdigit() and 1 <= int(raw) <= 365):
+                raise NotAllowed("La frecuencia tiene que ser un número de días entre 1 y 365.")
+            with store.lock:
+                m = service.machine(vmid)
+                store.settings["machines"][m["key"]] = {"excluded": data.get("excluded") == "1",
+                                                        "frequency_days": int(raw) if raw else None}
+                store.save_settings()
+        detail = f"{vmid}: excluida={'sí' if data.get('excluded') == '1' else 'no'}, " \
+                 f"frecuencia={data.get('frequency_days') or 'general'}"
+        return act(request, session, "/", "cambiar ajustes de máquina", detail, run, "Guardado.")
+
+    @app.post("/cola/{job_id}/quitar")
+    def unqueue(job_id: str, request: Request, session=Depends(user), data=Depends(form)):
+        return act(request, session, "/", "quitar de la cola", str(data.get("label", ""))[:100],
+                   lambda: service.unqueue(job_id), "Quitada de la cola.")
+
+    @app.post("/cancelar")
+    def cancel(request: Request, session=Depends(user), data=Depends(form)):
+        return act(request, session, "/", "cancelar copia en marcha", str(data.get("label", ""))[:100],
+                   service.cancel_current, "Se ha pedido a Proxmox que la detenga.")
+
+    # --- Copias -------------------------------------------------------------------------
+
+    @app.get("/copias")
+    def copies(request: Request, session=Depends(user)):
+        with store.lock:
+            alive = {m["key"] for m in service.machines}
+            surplus = {c["volid"] for c in service.surplus()}
+            rows = [{**c, "alive": c["name"] is not None and rules.key_of(c["vmid"], c["name"]) in alive,
+                     "surplus": c["volid"] in surplus, "acts": service.may_act(c["vmid"], c["name"]),
+                     "latest": c is rules.newest(service.copies, c["vmid"], c["name"])}
+                    for c in sorted(service.copies, key=lambda c: (c["vmid"], c["name"] or "", -c["time"]))]
+            pending = [r for r in rows if r["surplus"] and not (r["ours"] or r["authorized"]
+                                                                or store.settings["manage_external"])]
+        return page(request, "copias.html", session, rows=rows, pending=pending, tab="copias")
+
+    @app.post("/copias/proteger")
+    def protect(request: Request, session=Depends(user), data=Depends(form)):
+        on, volid = data.get("protected") == "1", str(data.get("volid", ""))
+        return act(request, session, "/copias", "proteger copia" if on else "desproteger copia", volid,
+                   lambda: service.protect(volid, on), "Protegida." if on else "Protección quitada.")
+
+    @app.post("/copias/borrar")
+    def delete(request: Request, session=Depends(user), data=Depends(form)):
+        volid = str(data.get("volid", ""))
+        return act(request, session, "/copias", "borrar copia a mano", volid,
+                   lambda: service.delete_by_hand(volid), "Copia borrada.")
+
+    @app.post("/copias/autorizar")
+    def authorize(request: Request, session=Depends(user), data=Depends(form)):
+        chosen: list[str] = []
+
+        def run():
+            chosen.extend(service.authorize([str(v) for v in data.getlist("volid")]))
+            if not chosen:
+                raise NotAllowed("No se ha autorizado ninguna: marca alguna y comprueba que no estás en simulación.")
+        response = act(request, session, "/copias", "autorizar borrado de copias antiguas", len(data.getlist("volid")),
+                       run, "Autorizado. Se borrarán en unos segundos.")
+        for v in chosen:
+            store.audit(session["user"], "autorizar borrado", v, ip=client_ip(request))
+        return response
+
+    # --- Historial y auditoría --------------------------------------------------------------
+
+    @app.get("/historial")
+    def history(request: Request, session=Depends(user)):
+        vmid = request.query_params.get("vmid", "")
+        match = (lambda e: e.get("vmid") == int(vmid)) if vmid.isdigit() else None
+        return page(request, "historial.html", session, entries=store.history.last(200, match), vmid=vmid,
+                    tab="historial")
+
+    @app.get("/auditoria")
+    def audit(request: Request, session=Depends(user)):
+        return page(request, "auditoria.html", session, entries=store.audit_log.last(300), tab="auditoria")
+
+    # --- Ajustes -------------------------------------------------------------------------------
+
+    @app.get("/ajustes")
+    def settings_page(request: Request, session=Depends(user)):
+        with store.lock:
+            p = store.settings["proxmox"]
+            pem = p["cert_pem"]
+            has = {k: bool(v) for k, v in store.secrets.items()}
+        offered = None
+        if p["host"] and p["tls"] == "huella" and (not pem or request.query_params.get("huella")):
+            try:
+                offered = proxmox.fingerprint(proxmox.fetch_certificate(p["host"], p["port"]))
+            except ProxmoxError as e:
+                offered = f"error: {e}"
+        return page(request, "ajustes.html", session, has=has, offered=offered,
+                    pinned=proxmox.fingerprint(pem) if pem else None, storages=service.storages,
+                    machines=service.machines, timezones=sorted(available_timezones()), tab="ajustes")
+
+    def save(request, session, section: str, change) -> RedirectResponse:
+        """Aplica `change(ajustes, claves)`; devuelve qué ha cambiado sin enseñar nunca las claves."""
+        path = "/ajustes"
+        with store.lock:
+            before, secrets_before = _flat(store.settings), dict(store.secrets)
+            settings, secrets = _copy(store.settings), dict(store.secrets)
+            try:
+                change(settings, secrets)
+            except NotAllowed as e:
+                store.audit(session["user"], "cambiar ajustes", section, "error", str(e), client_ip(request))
+                return back(path, error=str(e))
+            store.settings, store.secrets = settings, secrets
+            store.save_secrets()
+            store.save_settings()
+            after = _flat(settings)
+        diff = [f"{k}: {before.get(k)} → {after.get(k)}" for k in sorted({*before, *after})
+                if before.get(k) != after.get(k) and k != "proxmox.cert_pem"]
+        diff += [f"{k}: cambiada" for k in secrets if secrets[k] != secrets_before[k]]
+        store.audit(session["user"], "cambiar ajustes", section, detail="; ".join(diff) or "sin cambios",
+                    ip=client_ip(request))
+        return back(path, ok="Guardado.")
+
+    @app.post("/ajustes/proxmox")
+    def set_proxmox(request: Request, session=Depends(user), data=Depends(form)):
+        def change(s, k):
+            host = text(data, "host")
+            token_id, token = text(data, "token_id"), text(data, "token")
+            if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host):
+                raise NotAllowed("La dirección de Proxmox debe ser una IP o un nombre, sin https:// ni puerto.")
+            if not re.fullmatch(r"[^@!\s:]+@[A-Za-z][\w.-]*![A-Za-z][\w.-]*", token_id):
+                raise NotAllowed("El identificador del token tiene esta forma: usuario@pve!nombre")
+            p = s["proxmox"]
+            port = number(data, "port", 1, 65535, "El puerto de Proxmox")
+            tls = "sistema" if data.get("tls") == "sistema" else "huella"
+            moved = (host, port) != (p["host"], p["port"])
+            if (moved or tls != p["tls"]) and p["host"] and not token:
+                raise NotAllowed("Al cambiar de servidor o de tipo de certificado, escribe otra vez la clave del token.")
+            if not token and not k["proxmox_token"]:
+                raise NotAllowed("Falta la clave del token.")
+            if token and not re.fullmatch(r"[A-Za-z0-9-]{8,100}", token):
+                raise NotAllowed("La clave del token no tiene el formato de Proxmox.")
+            if moved:
+                p["cert_pem"] = ""
+            p.update(host=host, port=port, token_id=token_id, tls=tls)
+            if token:
+                k["proxmox_token"] = token
+        return save(request, session, "conexión con Proxmox", change)
+
+    @app.post("/ajustes/huella")
+    def set_fingerprint(request: Request, session=Depends(user), data=Depends(form)):
+        p = store.settings["proxmox"]
+        try:
+            pem = proxmox.fetch_certificate(p["host"], p["port"])
+        except ProxmoxError as e:
+            return back("/ajustes", error=str(e))
+
+        def change(s, k):
+            if proxmox.fingerprint(pem) != data.get("fingerprint"):
+                raise NotAllowed("El certificado ha cambiado mientras lo confirmabas. Compruébalo otra vez.")
+            s["proxmox"]["cert_pem"] = pem
+        return save(request, session, "huella del certificado", change)
+
+    @app.post("/ajustes/probar")
+    def test_proxmox(request: Request, session=Depends(user), data=Depends(form)):
+        def run():
+            api = service.client()
+            api.version()
+            nodes = [r["node"] for r in api.resources() if r.get("type") == "node" and r.get("status") == "online"]
+            if not nodes:
+                raise NotAllowed("Conecta, pero no se ve ningún servidor: falta el permiso Sys.Audit.")
+            found = {s["storage"]: s for n in nodes for s in api.storages(n)}
+            service.storages = sorted(found.values(), key=lambda s: s["storage"])
+            if not found:
+                raise NotAllowed("Conecta, pero no se ve ningún almacenamiento para copias: revisa los permisos.")
+        return act(request, session, "/ajustes", "probar conexión", "Proxmox", run,
+                   "Conexión correcta. Ya puedes elegir el almacenamiento.")
+
+    @app.post("/ajustes/almacenamiento")
+    def set_storage(request: Request, session=Depends(user), data=Depends(form)):
+        def change(s, k):
+            name = text(data, "storage")
+            if name not in {x["storage"] for x in service.storages}:
+                raise NotAllowed("Elige un almacenamiento de la lista. Si está vacía, prueba antes la conexión.")
+            if store.state["current"]:
+                raise NotAllowed("Hay una copia en marcha. Espera a que termine para cambiar de almacenamiento.")
+            s["proxmox"]["storage"] = name
+        response = save(request, session, "almacenamiento", change)
+        service.refreshed_at = None
+        return response
+
+    @app.post("/ajustes/modo")
+    def set_mode(request: Request, session=Depends(user), data=Depends(form)):
+        def change(s, k):
+            mode = data.get("mode")
+            if mode not in MODES:
+                raise NotAllowed("Elige un modo.")
+            if mode == "real" and data.get("confirm") != "1":
+                raise NotAllowed("Para pasar a modo real, marca la casilla de confirmación.")
+            keys = {m["key"] for m in service.machines}
+            chosen = [str(v) for v in data.getlist("test_machines") if str(v) in keys]
+            if mode == "prueba" and not chosen:
+                raise NotAllowed("Elige al menos una máquina para el modo prueba.")
+            s["mode"], s["test_machines"] = mode, chosen
+            store.state["queue"] = [j for j in store.state["queue"] if mode == "real" or
+                                    (mode == "prueba" and rules.key_of(j["vmid"], j["name"]) in chosen)]
+            store.save_state()
+        return save(request, session, "modo", change)
+
+    @app.post("/ajustes/horario")
+    def set_schedule(request: Request, session=Depends(user), data=Depends(form)):
+        def change(s, k):
+            time_, tz = text(data, "time"), text(data, "timezone")
+            days = sorted({int(d) for d in data.getlist("weekdays") if str(d) in "0123456" and len(str(d)) == 1})
+            if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", time_):
+                raise NotAllowed("La hora tiene que ser como 03:00.")
+            if not days:
+                raise NotAllowed("Elige al menos un día de la semana.")
+            if tz not in available_timezones():
+                raise NotAllowed("Esa zona horaria no existe. Ejemplo: Europe/Madrid")
+            s["schedule"] = {"time": time_, "weekdays": days, "timezone": tz}
+            s["frequency_days"] = number(data, "frequency_days", 1, 365, "La frecuencia en días")
+            raw = [x.strip() for x in text(data, "retry_minutes").split(",") if x.strip()]
+            if len(raw) > 10 or not all(x.isdigit() and 1 <= int(x) <= 1440 for x in raw):
+                raise NotAllowed("Los reintentos son minutos separados por comas, como 15, 60, 240.")
+            s["retry_minutes"] = [int(x) for x in raw]
+            # Cambiar la hora no debe lanzar de golpe una revisión que ya habría pasado.
+            store.state["last_review"] = service.clock()
+            store.save_state()
+        return save(request, session, "horario, frecuencia y reintentos", change)
+
+    @app.post("/ajustes/externas")
+    def set_external(request: Request, session=Depends(user), data=Depends(form)):
+        def change(s, k):
+            s["manage_external"] = data.get("manage_external") == "1"
+        return save(request, session, "copias no hechas por la app", change)
+
+    @app.post("/ajustes/telegram")
+    def set_telegram(request: Request, session=Depends(user), data=Depends(form)):
+        def change(s, k):
+            token, chat = text(data, "token"), text(data, "chat_id")
+            if token and not re.fullmatch(r"\d+:[\w-]{20,}", token):
+                raise NotAllowed("La clave del bot no tiene el formato de Telegram.")
+            if chat and not re.fullmatch(r"-?\d+|@\w+", chat):
+                raise NotAllowed("El chat es un número, como 123456789.")
+            enabled = data.get("enabled") == "1"
+            if enabled and not (chat and (token or k["telegram_token"])):
+                raise NotAllowed("Para activar los avisos hacen falta la clave del bot y el chat.")
+            s["telegram"] = {"enabled": enabled, "chat_id": chat}
+            if token:
+                k["telegram_token"] = token
+        return save(request, session, "Telegram", change)
+
+    @app.post("/ajustes/telegram/probar")
+    def test_telegram(request: Request, session=Depends(user), data=Depends(form)):
+        def run():
+            token, chat = store.secrets["telegram_token"], store.settings["telegram"]["chat_id"]
+            if not (token and chat):
+                raise NotAllowed("Guarda antes la clave del bot y el chat.")
+            error = send_telegram(token, chat, "Prueba del gestor de copias: los avisos funcionan.", service.notifier.api)
+            if error:
+                raise NotAllowed(error)
+        return act(request, session, "/ajustes", "probar aviso", "Telegram", run, "Mensaje enviado. Mira tu Telegram.")
+
+    @app.post("/ajustes/panel")
+    def set_panel(request: Request, session=Depends(user), data=Depends(form)):
+        old_port = store.settings["panel"]["port"]
+
+        def change(s, k):
+            username, proxy = text(data, "username"), text(data, "trusted_proxy")
+            port = number(data, "port", 1024, 65535, "El puerto del panel")
+            if not re.fullmatch(r"[\w.-]{1,50}", username):
+                raise NotAllowed("El usuario solo puede tener letras, números, punto y guion.")
+            if proxy and not re.fullmatch(r"[0-9a-fA-F.:]{3,45}", proxy):
+                raise NotAllowed("La dirección de nginx tiene que ser una IP.")
+            if port != old_port and not port_free(port):
+                raise NotAllowed(f"El puerto {port} está ocupado.")
+            new, current = str(data.get("new_password", "")), str(data.get("current_password", ""))
+            if new or username != s["panel"]["username"]:
+                if not authlib.check_password(current, k["password"]):
+                    raise NotAllowed("Escribe tu contraseña actual para cambiar el usuario o la contraseña.")
+            if new:
+                if len(new) < authlib.MIN_LENGTH:
+                    raise NotAllowed(f"La contraseña nueva necesita al menos {authlib.MIN_LENGTH} caracteres.")
+                if new != data.get("repeat_password"):
+                    raise NotAllowed("Las dos contraseñas nuevas no coinciden.")
+                k["password"] = authlib.hash_password(new)
+            s["panel"] = {"username": username, "port": port, "trusted_proxy": proxy}
+        secret, name = store.secrets["password"], store.settings["panel"]["username"]
+        response = save(request, session, "panel", change)
+        if store.secrets["password"] != secret or store.settings["panel"]["username"] != name:
+            auth.close_all()
+            response = RedirectResponse("/entrar", 303)
+        if store.settings["panel"]["port"] != old_port:
+            on_restart()
+            return HTMLResponse("Guardado. El panel se está reiniciando en el puerto "
+                                f"{store.settings['panel']['port']}. Cámbialo también en tu nginx.")
+        return response
+
+    return app
+
+
+async def _raw_form(request: Request):
+    return await request.form()
+
+
+def text(data, name: str) -> str:
+    return str(data.get(name, "")).strip()
+
+
+def number(data, name: str, low: int, high: int, label: str) -> int:
+    raw = text(data, name)
+    if not (raw.isdigit() and low <= int(raw) <= high):
+        raise NotAllowed(f"{label} tiene que ser un número entre {low} y {high}.")
+    return int(raw)
+
+
+def port_free(port: int) -> bool:
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("0.0.0.0", port))
+            return True
+        except OSError:
+            return False
+
+
+def _copy(x):
+    return {k: _copy(v) for k, v in x.items()} if isinstance(x, dict) else list(x) if isinstance(x, list) else x
+
+
+def _flat(x: dict, prefix: str = "") -> dict:
+    out = {}
+    for k, v in x.items():
+        out.update(_flat(v, f"{prefix}{k}.") if isinstance(v, dict) else {prefix + k: v})
+    return out

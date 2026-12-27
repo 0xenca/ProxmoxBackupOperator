@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Máquinas{% endblock %}
+{% block main %}
+<section class="head">
+  <div>
+    <h1>Máquinas</h1>
+    <p class="muted">Próxima revisión: {{ next_review|when }}. Datos leídos: {{ refreshed_at|when }}.</p>
+  </div>
+  <div class="actions">
+    <form method="post" action="/actualizar">{{ csrf_field(csrf) }}<button>Actualizar</button></form>
+    <form method="post" action="/revisar">{{ csrf_field(csrf) }}<button>Revisar ahora</button></form>
+  </div>
+</section>
+
+{% if current or queue %}
+<section class="card">
+  <h2>Cola</h2>
+  <ul class="queue">
+    {% if current %}
+    <li><span><strong>{{ current.name }} ({{ current.vmid }})</strong> <span class="badge run">copiando</span><br>
+      <span class="muted">Desde el {{ current.started|when }}. Intento {{ current.attempt + 1 }}.</span></span>
+      {% if current.upid %}<details class="confirm"><summary>Cancelar</summary>
+      <form method="post" action="/cancelar">{{ csrf_field(csrf) }}<input type="hidden" name="label" value="{{ current.vmid }}/{{ current.name }}">
+        <p>Se pierde esta copia. La anterior se conserva.</p><button class="danger">Sí, cancelar</button></form></details>{% endif %}
+    </li>
+    {% endif %}
+    {% for j in queue %}
+    <li><span><strong>{{ j.name }} ({{ j.vmid }})</strong> <span class="badge">{{ 'reintento ' ~ j.attempt if j.attempt else 'en espera' }}</span>
+      {% if j.not_before %}<br><span class="muted">No antes del {{ j.not_before|when }}.</span>{% endif %}</span>
+      <form method="post" action="/cola/{{ j.id }}/quitar">{{ csrf_field(csrf) }}<input type="hidden" name="label" value="{{ j.vmid }}/{{ j.name }}"><button>Quitar</button></form></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<div class="grid">
+{% for m in rows %}
+<article class="card">
+  <div class="title">
+    <h2>{{ m.name }} <span class="muted">{{ m.vmid }}</span></h2>
+    <span class="badge {{ 'on' if m.running }}">{{ 'encendida' if m.running else 'apagada' }}</span>
+  </div>
+  <p class="decision {{ m.decision.action }}"><strong>{{ {'copiar':'Se copiará en la próxima revisión' if m.acts else 'Se copiaría','no':'No se copia','esperar':'Espera'}[m.decision.action] }}.</strong> {{ m.decision.reason }}</p>
+  <p class="muted">{{ 'Contenedor' if m.kind == 'lxc' else 'Máquina virtual' }} en {{ m.node }}.
+    {% if m.last_copy %}Última copia: {{ m.last_copy.time|when }}, {{ m.last_copy.size|size }}{{ ', protegida' if m.last_copy.protected }}.{% else %}Sin copias.{% endif %}</p>
+  {% if m.error %}<p class="notice warn">{{ m.error }}</p>{% endif %}
+  <div class="actions">
+    {% if m.copying %}<span class="badge run">copiando</span>{% else %}
+    <details class="confirm"><summary>Copiar ahora</summary>
+      <form method="post" action="/maquinas/{{ m.vmid }}/copiar" class="stack">{{ csrf_field(csrf) }}
+        <label class="check"><input type="checkbox" name="protected" value="1"> Marcarla como protegida</label>
+        <button class="primary"{{ ' disabled' if not m.acts }}>Añadir a la cola</button>
+        {% if not m.acts %}<p class="muted">No disponible en simulación.</p>{% endif %}</form></details>{% endif %}
+    <details class="confirm"><summary>Ajustes</summary>
+      <form method="post" action="/maquinas/{{ m.vmid }}/ajustes" class="stack">{{ csrf_field(csrf) }}
+        <label class="check"><input type="checkbox" name="excluded" value="1"{{ ' checked' if m.excluded }}> Excluir: no copiarla nunca sola</label>
+        <label>Si está siempre encendida, copiar cada (días)
+          <input name="frequency_days" inputmode="numeric" value="{{ m.own_days or '' }}" placeholder="{{ settings.frequency_days }} (general)"></label>
+        <button>Guardar</button></form></details>
+    <a href="/historial?vmid={{ m.vmid }}">Historial</a>
+  </div>
+</article>
+{% else %}
+{% if configured %}<p class="muted">Todavía no hay máquinas. Pulsa «Actualizar».</p>{% endif %}
+{% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Historial{% endblock %}
+{% block main %}
+<section class="head"><div><h1>Historial</h1>
+{% if vmid %}<p class="muted">Solo la máquina {{ vmid }}. <a href="/historial">Ver todo</a></p>{% endif %}</div></section>
+<div class="list">
+{% for e in entries %}
+<article class="card">
+  <div class="title"><h2>{% if e.kind == 'copia' %}Copia de {{ e.name }} ({{ e.vmid }}){% elif e.kind == 'limpieza' %}Limpieza de {{ e.name }} ({{ e.vmid }}){% else %}{{ e.kind|capitalize }}{% endif %}</h2>{{ badge(e.result) }}</div>
+  <p>{{ e.detail }}</p>
+  <p class="muted">{{ e.ts|when }}.
+  {% if e.kind == 'copia' %}{{ 'Automática' if e.who == 'automático' else 'Pedida por ' ~ e.who }}, intento {{ e.attempt }}, duró {{ (e.ended - e.started)|duration }}{% if e.size %}, {{ e.size|size }}{% endif %}.
+  {% if e.retry_at %}Se reintenta el {{ e.retry_at|when }}.{% endif %}{% endif %}
+  {% if e.deleted %}Copias borradas: {{ e.deleted|length }}.{% endif %}</p>
+  {% if e.machines %}<details><summary>Ver qué decidió</summary><ul>
+    {% for m in e.machines %}<li><strong>{{ m.name }} ({{ m.vmid }}):</strong> {{ {'copiar':'copiar','no':'no copiar','esperar':'esperar'}[m.action] }}{{ ' (simulado)' if m.simulated }}. {{ m.reason }}</li>{% endfor %}
+  </ul></details>{% endif %}
+</article>
+{% else %}<p class="muted">Aún no hay nada.</p>{% endfor %}
+</div>
+{% endblock %}
