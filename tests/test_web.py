@@ -155,6 +155,22 @@ def test_password_change_closes_sessions(site, w):
     assert login(site, "otra clave larga").status_code == 200
 
 
+def test_many_logins_at_once_do_not_skip_the_lock(w):
+    from concurrent.futures import ThreadPoolExecutor
+    from pbo.auth import Auth
+    a = Auth()
+    with ThreadPoolExecutor(20) as pool:
+        assert list(pool.map(lambda _: a.attempt("x"), range(60))).count(0) == 5
+
+
+def test_changing_server_forgets_its_task_log(site, w):
+    w.pve.guest(100, "a")
+    w.service.refresh()
+    login(site)
+    post(site, "/ajustes/proxmox", host="otro.example", port="8006", token_id="copias@pve!app", token=TOKEN, tls="huella")
+    assert w.store.state["log_from"] == {} and w.store.settings["proxmox"]["cert_pem"] == ""
+
+
 def test_forged_address_is_ignored(site, w):
     login(site, "mala", headers={"X-Forwarded-For": "1.2.3.4"})
     assert w.store.audit_log.last(1)[0]["ip"] == "testclient"

@@ -460,6 +460,205 @@ def test_expired_token(w):
     assert "token" in w.store.state["connection"]["error"]
 
 
+# --- Fallos encontrados en la revisión independiente --------------------------------------------
+
+def _used(w, vmid=100):
+    w.clock.advance(DAY)
+    w.pve.start(vmid, ago=60, minutes=1)
+
+
+def test_permission_for_one_machine_does_not_reach_another(w):
+    w.pve.guest(100, "a")
+    w.review(), w.work()
+    good = w.of(100)[0]
+    _used(w)
+    w.pve.fail_next = ["WARNINGS: 1"]
+    w.review(), w.work()
+    w.pve.guest(101, "b")
+    old, _ = w.pve.backup(101, 9), w.pve.backup(101, 1)
+    w.service.refresh()
+    assert w.service.authorize([]) == [] and w.work() == 0
+    w.service.authorize([old])
+    w.work()
+    assert old not in w.pve.backups and good in w.of(100)
+
+
+def test_own_copies_of_a_removed_machine_stay(w):
+    w.pve.guest(100, "a")
+    w.pve.guest(101, "b")
+    old = [w.pve.backup(100, d) for d in (9, 5, 1)]
+    other, _ = w.pve.backup(101, 9), w.pve.backup(101, 1)
+    w.store.settings["manage_external"] = True
+    del w.pve.guests[100]
+    w.service.refresh()
+    w.service.authorize([other, *old])
+    w.work()
+    assert w.of(100) == sorted(old) and other not in w.pve.backups
+
+
+def test_a_protected_copy_does_not_replace_the_normal_one(w):
+    w.pve.guest(100, "a")
+    w.review(), w.work()
+    normal = w.of(100)[0]
+    w.clock.advance(DAY)
+    w.service.refresh()
+    w.service.copy_now(100, "andre", protected=True)
+    w.work()
+    assert normal in w.of(100) and len(w.of(100)) == 2 and w.service.surplus() == []
+
+
+def test_certificate_renewed_during_a_backup(w):
+    w.pve.guest(100, "a")
+    w.pve.task_seconds = 300
+    w.review()
+    good, bad = w.pve.cert_pem, certificate(fresh=True)[0]
+    p = w.store.settings["proxmox"]
+
+    def sleep(s):
+        w.clock.advance(s)
+        p["cert_pem"] = bad if 50 < w.clock() - w.store.state["current"]["started"] < 200 else good
+    w.service.sleep = sleep
+    w.work()
+    assert w.last()["result"] == "correcto"
+
+
+def test_stale_running_status_after_a_backup(w):
+    w.pve.guest(100, "a")
+    for expected in ("copiar", "no", "no"):
+        assert w.review()[100] == expected
+        w.work()
+        w.service.refresh()
+        w.clock.advance(DAY)
+
+
+def test_daily_copy_delayed_past_midnight(w):
+    w.store.settings["frequency_days"] = 1
+    w.pve.guest(100, "a", running=True)
+    w.clock.now -= 4 * 3600  # 23:00
+    w.review()
+    w.clock.advance(5400)
+    w.work()
+    w.clock.advance(DAY - 5400)
+    assert w.review()[100] == "copiar"
+
+
+@pytest.mark.parametrize("seconds", [60, 1500])
+def test_cut_when_the_backup_ends(w, seconds):
+    """Un corte breve se espera; uno largo acaba en reintento, que reconoce la copia ya hecha."""
+    w.pve.guest(100, "a")
+    w.review()
+    until = w.clock() + seconds
+    w.pve.break_paths = ["/log"]
+
+    def sleep(s):
+        w.clock.advance(s)
+        if w.clock() >= until:
+            w.pve.break_paths = []
+    w.service.sleep = sleep
+    w.work()
+    if w.store.state["queue"]:
+        w.pve.break_paths = []
+        w.clock.advance(15 * 60)
+        w.work()
+    assert w.last()["result"] == "correcto"
+    assert len(w.of(100)) == 1 and w.service.copies[0]["ours"]
+
+
+def test_lost_answer_and_long_cut(w):
+    w.pve.guest(100, "a")
+    w.review()
+    w.pve.lose_response = True
+    w.service.sleep = lambda s: (w.clock.advance(s), setattr(w.pve, "down", True))
+    w.work()
+    assert w.last()["result"] == "error"
+    w.pve.down = False
+    w.clock.advance(15 * 60)
+    w.work()
+    assert w.last()["result"] == "correcto" and len(w.of(100)) == 1
+
+
+def test_missing_file_is_copied_again_later(w):
+    w.pve.guest(100, "a")
+    w.review()
+    w.pve.missing_file = True
+    w.work()
+    w.pve.missing_file = False
+    w.clock.advance(15 * 60)
+    w.work()
+    assert w.last()["result"] == "correcto" and len(w.of(100)) == 1
+
+
+def test_one_unreadable_copy_does_not_stop_the_review(w):
+    w.pve.guest(100, "a")
+    w.pve.backup(100, 3)
+    w.pve.break_paths = ["extractconfig"]
+    assert w.review() == {100: "copiar"}
+
+
+def test_copy_finished_while_reading_the_list(w):
+    w.pve.guest(100, "a")
+    w.review()
+    real = w.service._learn_copies
+
+    def slow(api, copies):  # el trabajador termina justo después de que el vigilante lea la lista
+        w.service._learn_copies = real
+        cur = w.service.take_job()
+        w.service.refresh = lambda: True
+        w.service.run_job(cur)
+        del w.service.refresh
+        real(api, copies)
+    w.service._learn_copies = slow
+    w.service._refresh()
+    assert {r["vmid"]: r["action"] for r in w.service.review()} == {100: "no"}
+
+
+def test_brief_empty_listing_keeps_the_memory(w):
+    w.pve.guest(100, "a")
+    w.review(), w.work()
+    w.clock.advance(3 * DAY)
+    saved, w.pve.backups = w.pve.backups, {}
+    w.service.refresh()
+    w.pve.backups = saved
+    w.service.refresh()
+    assert w.service.copies[0]["ours"]
+
+
+def test_authorized_delete_is_tried_again(w):
+    w.pve.guest(100, "a")
+    old, _ = w.pve.backup(100, 9), w.pve.backup(100, 1)
+    w.service.refresh()
+    w.service.authorize([old])
+    w.pve.fail_delete = True
+    w.work()
+    assert old in w.pve.backups and w.work() == 0
+    w.pve.fail_delete = False
+    w.clock.advance(3600)
+    w.work()
+    assert old not in w.pve.backups and not w.store.state["to_delete"]
+
+
+def test_overdue_review_after_a_long_outage(w):
+    w.pve.guest(100, "a")
+    w.clock.now -= 600
+    w.service.started_at = w.clock()
+    w.service.monitor_once()
+    w.pve.down = True
+    w.clock.advance(5 * 3600)
+    w.service.monitor_once()
+    w.pve.down = False
+    w.service.monitor_once()
+    assert len(w.store.state["queue"]) == 1
+
+
+def test_renamed_while_waiting_to_retry(w):
+    w.pve.guest(100, "a")
+    w.pve.fail_next = ["job errors"]
+    w.review(), w.work()
+    w.pve.guests[100]["name"] = w.pve.guests[100]["config"]["name"] = "b"
+    w.review(), w.work()
+    assert w.last()["name"] == "b" and w.last()["result"] == "correcto"
+
+
 # --- Horario -----------------------------------------------------------------------------------
 
 def test_schedule(w):

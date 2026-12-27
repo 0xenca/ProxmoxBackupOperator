@@ -34,6 +34,8 @@ class FakeProxmox:
         self.missing_file = False  # la tarea dice OK, pero no deja archivo
         self.fail_delete = False
         self.down = False
+        self.break_paths = []  # rutas que cortan la conexión
+        self.stale = {}  # máquinas que la lista general enseña encendidas aunque ya no lo estén
         self.counter = 0
         self._serve()
 
@@ -103,9 +105,13 @@ class FakeProxmox:
                 return [{"type": "node", "node": NODE, "status": "online"}] + [
                     {"type": g["type"], "vmid": v, "name": g["name"], "node": NODE,
                      # Igual que el Proxmox real: una máquina apagada parece encendida mientras se copia.
-                     "status": "running" if g["running"] or (v in busy and g["type"] == "qemu") else "stopped",
+                     "status": "running" if g["running"] or self.stale.get(v, 0) > self.clock() or (v in busy and g["type"] == "qemu") else "stopped",
                      **({"lock": "backup"} if v in busy else {"lock": g["lock"]} if g.get("lock") else {})}
                     for v, g in self.guests.items()]
+            m = re.fullmatch(r"/nodes/pve/(qemu|lxc)/(\d+)/status/current", path)
+            if m:
+                g = self.guests[int(m[2])]
+                return {"status": "running" if g["running"] else "stopped", "vmid": int(m[2])}
             m = re.fullmatch(r"/nodes/pve/(qemu|lxc)/(\d+)/config", path)
             if m:
                 return {**self.guests[int(m[2])]["config"], "digest": "x", "description": "nota"}
@@ -182,6 +188,7 @@ class FakeProxmox:
                          self._log(vmid, g["type"], g["running"], volid))
 
         def finish():
+            self.stale[vmid] = self.clock() + 10
             if (result == "OK" or result.startswith("WARN")) and not self.missing_file:
                 self.backups[volid] = {"volid": volid, "vmid": vmid, "ctime": now, "size": 4_000_000_000, "fresh": True,
                                        "protected": q.get("protected") == "1", "config": dict(g["config"]),
@@ -217,7 +224,7 @@ class FakeProxmox:
                 path = url.path.removeprefix("/api2/json")
                 status, reason, data = 200, "OK", None
                 try:
-                    if fake.down:
+                    if fake.down or any(x in unquote(self.path) for x in fake.break_paths):
                         raise ConnectionAbortedError
                     if self.headers.get("Authorization") != f"PVEAPIToken={TOKEN_ID}={TOKEN}":
                         raise ApiError(401, "authentication failure")

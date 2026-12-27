@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 COPY, SKIP, WAIT = "copiar", "no", "esperar"
@@ -67,7 +67,9 @@ def decide(*, excluded: bool, running: bool, copy: dict | None, last_used: float
     last = when(copy["time"], tz)
     if running:
         # Se cuentan días de calendario: la cola hace que las copias no empiecen siempre a la misma hora.
-        days = (datetime.fromtimestamp(now, tz).date() - datetime.fromtimestamp(copy["time"], tz).date()).days
+        # Si la cola la retrasó hasta pasada la medianoche, cuenta el día de la revisión que la pidió.
+        day = date.fromisoformat(copy["day"]) if copy.get("day") else datetime.fromtimestamp(copy["time"], tz).date()
+        days = (datetime.fromtimestamp(now, tz).date() - day).days
         if days >= frequency_days:
             return Decision(COPY, f"Está encendida y le toca: última copia el {last}, frecuencia de {frequency_days} días.")
         return Decision(WAIT, f"Está encendida y aún no le toca: última copia el {last}, frecuencia de {frequency_days} días.")
@@ -84,14 +86,22 @@ def decide(*, excluded: bool, running: bool, copy: dict | None, last_used: float
     return Decision(SKIP, f"Está apagada y no se ha usado ni ha cambiado desde su última copia, del {last}.")
 
 
+def replacement(copies: list[dict], vmid: int, name: str) -> dict | None:
+    """La copia que hace que sobren las anteriores: la última buena sin proteger."""
+    return newest([c for c in copies if not c["protected"] and not c.get("warned")], vmid, name)
+
+
 def newest(copies: list[dict], vmid: int, name: str) -> dict | None:
     own = [c for c in copies if c["vmid"] == vmid and c["name"] == name and c["size"] > 0]
     return max(own, key=lambda c: c["time"], default=None)
 
 
 def superseded(copies: list[dict], keep: dict) -> list[dict]:
-    """Copias que sobran al existir `keep`: mismo nombre e ID, más antiguas y sin proteger."""
-    if keep["name"] is None or keep["size"] <= 0 or all(c["volid"] != keep["volid"] for c in copies):
+    """Copias que sobran al existir `keep`: mismo nombre e ID, más antiguas y sin proteger.
+
+    Una copia protegida va aparte y una con avisos no es de fiar: ninguna de las dos sustituye a otra.
+    """
+    if keep["protected"] or keep.get("warned") or keep["name"] is None or keep["size"] <= 0 or all(c["volid"] != keep["volid"] for c in copies):
         return []
     return [c for c in copies
             if c["volid"] != keep["volid"] and c["vmid"] == keep["vmid"] and c["name"] == keep["name"]

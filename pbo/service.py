@@ -4,6 +4,7 @@ import logging
 import threading
 import time
 import uuid
+from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import rules
@@ -16,6 +17,11 @@ log = logging.getLogger("pbo")
 POLL_SECONDS = 300
 CATCH_UP_SECONDS = 2 * 3600  # si la app estaba parada a la hora de revisar, aún lo hace dentro de este margen
 FIRST_LOG_DAYS = 90
+FILE_WAIT_SECONDS = 600  # lo que puede tardar la nube en enseñar una copia recién hecha
+FORGET_SECONDS = 30 * 86400
+DELETE_TRIES = 5
+# Lo que hace falta para reconocer más tarde una copia que Proxmox ya ha hecho o está haciendo.
+TRACE = ("node", "storage", "reference", "running", "config_hash", "before", "requested", "upid")
 AUTO = "automático"
 
 
@@ -36,6 +42,9 @@ class Service:
         self.storages: list[dict] = []
         self.refreshed_at: float | None = None
         self.refresh_lock = threading.Lock()
+        self.started_at = clock()
+        self._last_try = 0.0
+        self._clean_after = 0.0
         self._client: Proxmox | None = None
         self._client_key = None
         self._client_lock = threading.Lock()
@@ -118,16 +127,22 @@ class Service:
         guests = [r for r in resources if r.get("type") in ("qemu", "lxc")]
 
         # Primero el uso: hay que apuntarlo aunque la nube no esté conectada.
+        # Mientras se copia una máquina apagada, y unos segundos después, Proxmox la enseña como encendida.
+        copied_lately = any([self._read_tasks(api, node, started) for node in nodes])
+        for g in guests:
+            g["running"] = g.get("status") == "running" and g.get("lock") != "backup"
+            if g["running"] and copied_lately:
+                try:
+                    g["running"] = api.is_running(g["node"], g["type"], g["vmid"])
+                except ProxmoxError as e:
+                    if e.status is None:
+                        raise
         with self.store.lock:
             current = self.store.state["current"]
             usage = self.store.state["usage"]
             for g in guests:
-                # Mientras se copia una máquina apagada, Proxmox la enseña como encendida.
-                copying = g.get("lock") == "backup" or (current and current["vmid"] == g["vmid"])
-                if g.get("status") == "running" and not copying:
+                if g["running"] and not (current and current["vmid"] == g["vmid"]):
                     usage[str(g["vmid"])] = max(usage.get(str(g["vmid"]), 0), started)
-        for node in nodes:
-            self._read_tasks(api, node, started)
         with self.store.lock:
             self.store.save_state()
             storage = self.store.settings["proxmox"]["storage"]
@@ -145,11 +160,14 @@ class Service:
                     raise
                 error = str(e)
             machines.append({"vmid": vmid, "name": name, "key": key_of(vmid, name), "node": g["node"],
-                             "kind": g["type"], "running": g.get("status") == "running", "lock": g.get("lock") or "",
+                             "kind": g["type"], "running": g["running"], "lock": g.get("lock") or "",
                              "config_hash": chash, "error": error})
 
         self._learn_copies(api, copies)
         with self.store.lock:
+            # Una copia terminada mientras se leía la lista puede faltar en ella.
+            listed = {c["volid"] for c in copies}
+            copies += [c for c in self.copies if c["volid"] not in listed and c.get("recorded", 0) >= started]
             self.storages = found
             self.copies = copies
             self.machines = sorted(machines, key=lambda m: m["vmid"])
@@ -191,27 +209,34 @@ class Service:
         c["config_hash"] = known.get("config_hash")
         c["ours"] = bool(known.get("ours"))
         c["authorized"] = bool(known.get("authorized"))
+        c["warned"] = bool(known.get("warned"))
+        c["day"] = known.get("day")
         # En las copias propias cuenta el momento justo anterior a pedirlas.
         c["time"] = known.get("time") or c["time"]
 
     def _learn_copies(self, api: Proxmox, copies: list[dict]) -> None:
         """Averigua de quién es cada copia que no hizo la app, leyendo lo que guardan la copia y Proxmox."""
         with self.store.lock:
+            # Una copia que falta puede ser un fallo pasajero de la nube: solo se olvida al cabo de un mes.
             known = self.store.state["copies"]
             present = {c["volid"] for c in copies}
-            # Las recientes se respetan: otra parte de la app puede haberlas apuntado después de leer la lista.
-            for volid in [v for v in known if v not in present and known[v].get("time", 0) < self.clock() - 86400]:
-                del known[volid]
+            now = self.clock()
+            for volid, info in list(known.items()):
+                if volid in present:
+                    info.pop("missing_since", None)
+                elif info.setdefault("missing_since", now) < now - FORGET_SECONDS:
+                    del known[volid]
+        unreachable = 0
         for c in copies:
             with self.store.lock:
                 info = dict(self.store.state["copies"].get(c["volid"], {}))
-            if info.get("name") is not None or self.clock() < info.get("retry_at", 0):
+            if info.get("name") is not None or self.clock() < info.get("retry_at", 0) or unreachable >= 2:
                 continue
             try:
                 config = rules.parse_config(api.backup_config(c["node"], c["volid"]))
             except ProxmoxError as e:
-                if e.status is None:
-                    raise
+                # Un archivo que no se deja leer no puede impedir que se revise todo lo demás.
+                unreachable += e.status is None
                 config = {}
             if config:
                 kind = "lxc" if "vzdump-lxc-" in c["volid"] else "qemu"
@@ -231,13 +256,12 @@ class Service:
                     state = rules.status_in_log(api.task_log(c["node"], t["upid"]), c["vmid"])
                     if state is not None:
                         return state
-        except ProxmoxError as e:
-            if e.status is None:
-                raise
+        except ProxmoxError:
+            pass
         return None
 
-    def _read_tasks(self, api: Proxmox, node: str, now: float) -> None:
-        """Apunta los encendidos del registro de tareas de Proxmox."""
+    def _read_tasks(self, api: Proxmox, node: str, now: float) -> bool:
+        """Apunta los encendidos del registro de tareas. Dice si hay copias en marcha o recién terminadas."""
         with self.store.lock:
             cursor = self.store.state["task_cursor"].get(node)
         first = cursor is None
@@ -262,6 +286,8 @@ class Service:
             self.store.state["task_cursor"][node] = now
             if first:
                 self.store.state["log_from"][node] = log_from
+        copies = tasks if first else tasks + api.tasks(node, typefilter="vzdump", since=int(now - 3 * 86400), limit=100)
+        return any(t.get("type") == "vzdump" and (not t.get("endtime") or t["endtime"] > now - 120) for t in copies)
 
     # --- Decisiones ---------------------------------------------------------------
 
@@ -288,7 +314,10 @@ class Service:
                 state["last_review"] = now  # recién instalada: la primera revisión es la próxima programada
                 self.store.save_state()
                 return False
-            return slot is not None and state["last_review"] < slot and now - slot < CATCH_UP_SECONDS
+            if slot is None or state["last_review"] >= slot:
+                return False
+            # Si lo que faltaba era la conexión, se revisa al recuperarla aunque hayan pasado horas.
+            return self.started_at <= slot or now - slot < CATCH_UP_SECONDS
 
     def review(self, who: str = AUTO) -> list[dict]:
         """Decide sobre todas las máquinas y pone en cola las que toquen."""
@@ -318,11 +347,12 @@ class Service:
         if current and current["vmid"] == m["vmid"]:
             return False
         if waiting:
-            if not manual:
+            if not manual and waiting["name"] == m["name"]:
                 return False
             self.store.state["queue"].remove(waiting)  # la petición manual sustituye al reintento que esperaba
         self.store.state["queue"].append({"id": uuid.uuid4().hex, "vmid": m["vmid"], "name": m["name"], "who": who,
-                                          "manual": manual, "protected": protected, "attempt": 0, "not_before": 0})
+                                          "manual": manual, "protected": protected, "attempt": 0, "not_before": 0,
+                                          "day": datetime.fromtimestamp(self.clock(), self.tz).date().isoformat()})
         return True
 
     def machine(self, vmid: int) -> dict:
@@ -368,7 +398,7 @@ class Service:
             if job is None or self.store.state["current"]:
                 return None
             self.store.state["queue"].remove(job)
-            self.store.state["current"] = {**job, "node": None, "upid": None, "started": now}
+            self.store.state["current"] = {"node": None, "upid": None, **job, "started": now}
             self.store.save_state()
             return self.store.state["current"]
 
@@ -397,31 +427,54 @@ class Service:
         self._finish(current, outcome)
 
     def _copy(self, cur: dict) -> dict | None:
-        api = self.client()
+        """Pide la copia, o reconoce la que ya se pidió en un intento anterior o antes de un reinicio."""
         with self.store.lock:
             storage = cur.get("storage") or self.store.settings["proxmox"]["storage"]
-        if not cur["upid"]:
-            if cur.get("requested"):
-                # La app se cerró justo al pedir la copia: puede que Proxmox la tenga en marcha.
-                upid = self._find_lost_task(api, cur)
-                if not upid:
-                    raise ProxmoxError("La app se cerró al pedir la copia y Proxmox no llegó a empezarla")
-                self._set(cur, upid=upid)
-            else:
-                skipped = self._request(api, cur, storage)
-                if skipped:
-                    return skipped
-        status = self._wait_task(api, cur["node"], cur["upid"])
-        if status is None:
-            return None
-        self._set(cur, ended=self.clock())
-        if status != "OK" and not status.startswith("WARNINGS"):
-            raise ProxmoxError(f"La copia ha fallado en Proxmox: {status}")
-        copy = self._find_new_copy(api, cur, storage)
+        # `requested` dice en qué intento se pidió; si fue en otro, solo se mira si aquella copia sí se hizo.
+        retrying = bool(cur.get("requested")) and cur["requested"] != cur["attempt"] + 1
+        if cur.get("requested") and not cur["upid"]:
+            # Se pidió la copia, pero no llegó la respuesta: puede que Proxmox la tenga en marcha.
+            self._set(cur, upid=self._find_lost_task(cur))
+        copy = status = None
+        if cur["upid"]:
+            status = self._wait_task(cur["node"], cur["upid"])
+            if status is None:
+                return None
+            if self._good(status):
+                copy = self._find_new_copy(cur, storage, 0 if retrying else FILE_WAIT_SECONDS)
+            elif not retrying:
+                raise ProxmoxError(f"La copia ha fallado en Proxmox: {status}")
+        if copy is None:
+            if cur["upid"] and not retrying:
+                raise ProxmoxError("Proxmox dice que terminó, pero la copia no aparece en la nube")
+            self._set(cur, **{k: None for k in TRACE})
+            with self.store.lock:
+                storage = self.store.settings["proxmox"]["storage"]
+            skipped = self._request(cur, storage)
+            if skipped:
+                return skipped
+            status = self._wait_task(cur["node"], cur["upid"])
+            if status is None:
+                return None
+            if not self._good(status):
+                raise ProxmoxError(f"La copia ha fallado en Proxmox: {status}")
+            copy = self._find_new_copy(cur, storage, FILE_WAIT_SECONDS)
+            if copy is None:
+                raise ProxmoxError("Proxmox dice que terminó, pero la copia no aparece en la nube")
+        return self._record(cur, copy, status)
+
+    @staticmethod
+    def _good(status: str) -> bool:
+        return status == "OK" or status.startswith("WARNINGS")
+
+    def _record(self, cur: dict, copy: dict, status: str) -> dict:
         with self.store.lock:
-            self.store.state["copies"][copy["volid"]] = {
-                "name": cur["name"], "time": cur["reference"], "running": cur["running"],
-                "config_hash": cur["config_hash"], "ours": True, "authorized": True}
+            info = {"name": cur["name"], "time": cur["reference"], "running": cur["running"], "day": cur.get("day"),
+                    "config_hash": cur["config_hash"], "ours": True, "authorized": True, "warned": status != "OK"}
+            self.store.state["copies"][copy["volid"]] = info
+            self.copies = [c for c in self.copies if c["volid"] != copy["volid"]] + [{
+                "volid": copy["volid"], "node": cur["node"], "vmid": cur["vmid"], "size": copy["size"],
+                "protected": bool(copy.get("protected")), "notes": "", "recorded": self.clock(), **info}]
             self.store.save_state()
         out = {"volid": copy["volid"], "size": copy["size"], "deleted": []}
         if status != "OK":
@@ -433,7 +486,8 @@ class Service:
                     "detail": "Copia hecha, pero no se ha podido borrar la anterior: " + "; ".join(problems)}
         return {**out, "deleted": deleted, "result": "correcto", "detail": "Copia hecha y comprobada."}
 
-    def _request(self, api: Proxmox, cur: dict, storage: str) -> dict | None:
+    def _request(self, cur: dict, storage: str) -> dict | None:
+        api = self.client()
         reference = self.clock()
         guest = next((r for r in api.resources() if r.get("type") in ("qemu", "lxc") and r["vmid"] == cur["vmid"]), None)
         if guest is None:
@@ -451,8 +505,9 @@ class Service:
             raise ProxmoxError(f"El almacenamiento «{storage}» no está conectado")
         chash = rules.config_hash(api.config(node, guest["type"], cur["vmid"]))
         before = [b["volid"] for b in api.backups(node, storage)]
-        self._set(cur, node=node, storage=storage, reference=reference, running=guest.get("status") == "running",
-                  config_hash=chash, before=before, requested=True)
+        self._set(cur, node=node, storage=storage, reference=reference,
+                  running=api.is_running(node, guest["type"], cur["vmid"]),
+                  config_hash=chash, before=before, requested=cur["attempt"] + 1)
         try:
             upid = api.start_backup(node, cur["vmid"], name, storage, cur["protected"])
         except ProxmoxError as e:
@@ -460,13 +515,14 @@ class Service:
                 raise
             # Sin respuesta no se sabe si Proxmox recibió la orden: se busca antes de darla por perdida.
             self.sleep(10)
-            upid = self._find_lost_task(api, cur)
+            upid = self._find_lost_task(cur)
             if not upid:
                 raise
         self._set(cur, upid=upid)
         return None
 
-    def _find_lost_task(self, api: Proxmox, cur: dict) -> str | None:
+    def _find_lost_task(self, cur: dict) -> str | None:
+        api = self.client()
         with self.store.lock:
             user = self.store.settings["proxmox"]["token_id"]
         for t in api.tasks(cur["node"], typefilter="vzdump", since=int(cur["reference"]) - 5, limit=50):
@@ -474,12 +530,13 @@ class Service:
                 return t["upid"]
         return None
 
-    def _wait_task(self, api: Proxmox, node: str, upid: str) -> str | None:
+    def _wait_task(self, node: str, upid: str) -> str | None:
         """Espera sin límite: una copia grande puede tardar horas, y un corte entre app y Proxmox no la detiene."""
         refusals = 0
         while not self.stop.is_set():
             try:
-                t = api.task_status(node, upid)
+                # El cliente se pide cada vez: la conexión se puede haber corregido en Ajustes mientras tanto.
+                t = self.client().task_status(node, upid)
                 refusals = 0
                 if t.get("status") == "stopped":
                     return t.get("exitstatus") or "terminó sin decir el resultado"
@@ -490,16 +547,23 @@ class Service:
             self.sleep(5)
         return None
 
-    def _find_new_copy(self, api: Proxmox, cur: dict, storage: str) -> dict:
-        expected = rules.archive_in_log(api.task_log(cur["node"], cur["upid"]))
-        for attempt in range(6):
-            if attempt:
-                self.sleep(5)  # la nube puede tardar un poco en enseñar el archivo
-            for b in api.backups(cur["node"], storage):
-                fresh = b["volid"] not in cur["before"] and b.get("vmid") == cur["vmid"] and (b.get("size") or 0) > 0
-                if fresh and (expected is None or b["volid"].rsplit("/", 1)[-1] == expected):
-                    return b
-        raise ProxmoxError("Proxmox dice que terminó, pero la copia no aparece en la nube")
+    def _find_new_copy(self, cur: dict, storage: str, wait: float) -> dict | None:
+        """Busca el archivo que ha dejado la tarea. Ni un corte breve ni una nube lenta dan la copia por perdida."""
+        limit = self.clock() + wait
+        while not self.stop.is_set():
+            try:
+                expected = rules.archive_in_log(self.client().task_log(cur["node"], cur["upid"]))
+                for b in self.client().backups(cur["node"], storage):
+                    fresh = b["volid"] not in cur["before"] and b.get("vmid") == cur["vmid"] and (b.get("size") or 0) > 0
+                    if fresh and (expected is None or b["volid"].rsplit("/", 1)[-1] == expected):
+                        return b
+            except ProxmoxError as e:
+                if self.clock() >= limit:
+                    raise ProxmoxError(f"La copia terminó, pero no se ha podido comprobar. {e}") from None
+            if self.clock() >= limit:
+                return None
+            self.sleep(10)
+        raise ProxmoxError("La app se está cerrando")
 
     # --- Borrar -----------------------------------------------------------------------
 
@@ -508,18 +572,17 @@ class Service:
             return c["ours"] or c["authorized"] or self.store.settings["manage_external"]
 
     def surplus(self) -> list[dict]:
-        """Copias que sobran ahora mismo, según la última consulta."""
+        """Copias que sobran ahora mismo. Las de máquinas eliminadas o renombradas no sobran nunca."""
         with self.store.lock:
             out = []
-            for vmid, name in {(c["vmid"], c["name"]) for c in self.copies if c["name"] is not None}:
-                keep = rules.newest(self.copies, vmid, name)
+            for m in self.machines:
+                keep = rules.replacement(self.copies, m["vmid"], m["name"])
                 if keep:
                     out += rules.superseded(self.copies, keep)
             return sorted(out, key=lambda c: (c["vmid"], c["time"]))
 
-    def clean(self, keep_volid: str) -> tuple[list[str], list[str]]:
-        """Borra lo que sobra al existir `keep_volid`. Vuelve a leer la lista antes de cada borrado."""
-        api = self.client()
+    def clean(self, keep_volid: str, only: set[str] | None = None) -> tuple[list[str], list[str]]:
+        """Borra lo que sobra al existir `keep_volid`, o solo las de `only`. Relee la lista antes de cada borrado."""
         with self.store.lock:
             storage = self.store.settings["proxmox"]["storage"]
         deleted: list[str] = []
@@ -527,6 +590,7 @@ class Service:
         failed: set[str] = set()
         while True:
             try:
+                api = self.client()
                 nodes = [r["node"] for r in api.resources() if r.get("type") == "node" and r.get("status") == "online"]
                 _, copies = self._list_copies(api, nodes, storage)
             except ProxmoxError as e:
@@ -534,7 +598,8 @@ class Service:
             keep = next((c for c in copies if c["volid"] == keep_volid), None)
             if keep is None:
                 return deleted, problems + ["la copia nueva ya no aparece en la nube"]
-            todo = [c for c in rules.superseded(copies, keep) if self._may_delete(c) and c["volid"] not in failed]
+            todo = [c for c in rules.superseded(copies, keep) 
+                    if self._may_delete(c) and c["volid"] not in failed and (only is None or c["volid"] in only)]
             if not todo:
                 return deleted, problems
             c = todo[0]
@@ -550,7 +615,7 @@ class Service:
     def _delete(self, api: Proxmox, c: dict, storage: str) -> None:
         upid = api.delete_backup(c["node"], storage, c["volid"], c["vmid"], c["name"])
         if upid:
-            status = self._wait_task(api, c["node"], upid)
+            status = self._wait_task(c["node"], upid)
             if status != "OK":
                 raise ProxmoxError(f"Proxmox no ha podido borrarla: {status or 'la app se está cerrando'}")
 
@@ -586,28 +651,52 @@ class Service:
         """Permiso para borrar copias concretas que no hizo la app. Solo valen las que ahora sobran."""
         with self.store.lock:
             chosen = [c["volid"] for c in self.surplus() if c["volid"] in volids and self.may_act(c["vmid"], c["name"])]
+            if not chosen:
+                return []
+            self._clean_after = 0.0
             for v in chosen:
                 self.store.state["copies"].setdefault(v, {})["authorized"] = True
                 self.copy_by_volid(v)["authorized"] = True
-            self.store.state["clean_requested"] = True
+                self.store.state["to_delete"][v] = 0
             self.store.save_state()
         self.wake.set()
         return chosen
 
-    def clean_all(self) -> None:
-        """Limpieza pedida desde el panel, tras autorizar copias antiguas."""
+    def clean_authorized(self) -> None:
+        """Borra exactamente las copias antiguas que se han autorizado en el panel, y ninguna más."""
         with self.store.lock:
-            groups = {(c["vmid"], c["name"]) for c in self.surplus() if self._may_delete(c)}
-            keeps = [rules.newest(self.copies, v, n) for v, n in groups if self.may_act(v, n)]
-        for keep in keeps:
-            deleted, problems = self.clean(keep["volid"])
+            asked = self.store.state["to_delete"]
+            groups: dict[str, set[str]] = {}
+            for c in self.surplus():
+                if c["volid"] in asked and self.may_act(c["vmid"], c["name"]):
+                    keep = rules.replacement(self.copies, c["vmid"], c["name"])
+                    groups.setdefault(keep["volid"], set()).add(c["volid"])
+            wanted = set().union(*groups.values())
+            for v in [v for v in asked if v not in wanted]:  # ya no existen, o han dejado de sobrar
+                self._forget_permission(v)
+        for keep_volid, volids in groups.items():
+            keep = self.copy_by_volid(keep_volid)
+            deleted, problems = self.clean(keep_volid, volids)
+            with self.store.lock:
+                for v in volids:
+                    asked[v] = asked.get(v, 0) + 1
+                    if v in deleted:
+                        del asked[v]
+                    elif asked[v] >= DELETE_TRIES:
+                        self._forget_permission(v)  # vuelve a salir en el panel para que decida la persona
             self.store.history.add({"kind": "limpieza", "vmid": keep["vmid"], "name": keep["name"], "deleted": deleted,
                                     "result": "aviso" if problems else "correcto",
                                     "detail": "; ".join(problems) or f"{len(deleted)} copias antiguas borradas"})
         with self.store.lock:
-            self.store.state["clean_requested"] = False
+            self._clean_after = self.clock() + 3600 if asked else 0
             self.store.save_state()
         self.refresh()
+
+    def _forget_permission(self, volid: str) -> None:
+        self.store.state["to_delete"].pop(volid, None)
+        info = self.store.state["copies"].get(volid)
+        if info and not info.get("ours"):
+            info["authorized"] = False
 
     # --- Terminar ---------------------------------------------------------------------
 
@@ -620,17 +709,18 @@ class Service:
             if out["result"] == "error" and cur["attempt"] < len(delays):
                 retry_at = now + delays[cur["attempt"]] * 60
                 self.store.state["queue"].append({
-                    **{k: cur[k] for k in ("id", "vmid", "name", "who", "manual", "protected")},
+                    **{k: cur[k] for k in ("id", "vmid", "name", "who", "manual", "protected", "day")},
+                    # Para reconocer en el siguiente intento una copia que en realidad sí se hizo.
+                    **{k: cur.get(k) for k in TRACE},
                     "attempt": cur["attempt"] + 1, "not_before": retry_at})
             self.store.state["current"] = None
             self.store.save_state()
-        end = cur.get("ended") or now
         self.store.history.add({"kind": "copia", "vmid": cur["vmid"], "name": cur["name"], "who": cur["who"],
-                                "attempt": cur["attempt"] + 1, "started": cur["started"], "ended": end,
+                                "attempt": cur["attempt"] + 1, "started": cur["started"], "ended": now,
                                 "retry_at": retry_at, **out})
         self.store.audit(cur["who"], "copiar", key_of(cur["vmid"], cur["name"]), out["result"], out["detail"])
         if out["result"] == "correcto":
-            minutes = max(1, round((end - cur["started"]) / 60))
+            minutes = max(1, round((now - cur["started"]) / 60))
             self.notifier.send(f"✅ {label}: copia hecha en {minutes} min, {out['size'] / 1e9:.1f} GB."
                                + (f" Copias anteriores borradas: {len(out['deleted'])}." if out["deleted"] else ""))
         elif out["result"] == "aviso":
@@ -654,11 +744,11 @@ class Service:
         """Una vuelta de trabajo. Devuelve True si ha hecho algo."""
         with self.store.lock:
             current = self.store.state["current"]
-            cleaning = self.store.state.get("clean_requested")
+            cleaning = self.store.state["to_delete"] and self.clock() >= self._clean_after
         if not self.configured():
             return False
         if not current and cleaning and self.refreshed_at:
-            self.clean_all()
+            self.clean_authorized()
             return True
         current = current or self.take_job()
         if not current:
@@ -686,7 +776,6 @@ class Service:
             self.monitor_once()
 
     def start(self) -> None:
-        self._last_try = 0.0
         for step, pause in ((self._monitor_step, 5), (self.work_once, 5)):
             threading.Thread(target=self._loop, args=(step, pause), daemon=True, name=step.__name__).start()
 

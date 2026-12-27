@@ -4,6 +4,7 @@
 <section class="head"><div><h1>Copias</h1>
 <p class="muted">Todas las que hay en «{{ settings.proxmox.storage or 'la nube' }}».</p></div></section>
 
+{% if deleting %}<p class="notice warn">Quedan {{ deleting }} copias autorizadas por borrar. Si alguna falla, se vuelve a intentar cada hora.</p>{% endif %}
 {% if pending %}
 <section class="card warnbox">
   <h2>Copias antiguas que sobran</h2>

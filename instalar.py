@@ -12,6 +12,7 @@ import getpass
 import json
 import os
 import pwd
+import re
 import shutil
 import socket
 import subprocess
@@ -87,7 +88,7 @@ def run(*args, **kw) -> subprocess.CompletedProcess:
 
 
 def ask(question: str, default: str) -> str:
-    return input(f"{question} [{default}]: ").strip() or default
+    return input(f"{question} [{default}]: " if default else f"{question}: ").strip() or default
 
 
 def ask_password() -> str:
@@ -174,7 +175,12 @@ def healthy(port: int) -> bool:
 
 
 def current_port() -> int:
-    return json.loads((DATA / "ajustes.json").read_text(encoding="utf-8"))["panel"]["port"]
+    for name in ("ajustes.json", "ajustes.json.bak"):
+        try:
+            return int(json.loads((DATA / name).read_text(encoding="utf-8"))["panel"]["port"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    raise Stop(f"No se pueden leer los ajustes de {DATA}. No se ha cambiado nada.")
 
 
 def swap(first: Path, second: Path) -> None:
@@ -199,6 +205,7 @@ def install(args) -> None:
     check_system()
     update = (DATA / "ajustes.json").exists() and (DATA / "claves.json").exists()
     if update:
+        port = current_port()
         say("Ya está instalado: lo actualizo y conservo tus ajustes y tu historial.")
     else:
         say("Instalación nueva.")
@@ -206,6 +213,13 @@ def install(args) -> None:
         user = args.usuario or ask("Usuario del panel", "admin")
         if not user.replace(".", "").replace("-", "").replace("_", "").isalnum() or len(user) > 50:
             raise Stop("El usuario solo puede tener letras, números, punto y guion.")
+        zone = args.zona or ask("Zona horaria, por ejemplo Europe/Madrid", system_timezone())
+        zones = Path("/usr/share/zoneinfo")
+        if not re.fullmatch(r"[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*", zone) or (zones.exists() and not (zones / zone).is_file()):
+            raise Stop(f"No existe la zona horaria {zone}. Ejemplo: Europe/Madrid")
+        proxy = args.nginx if args.nginx is not None else ask("IP de tu nginx (Intro si no usas)", "")
+        if proxy and not re.fullmatch(r"[0-9a-fA-F.:]{3,45}", proxy):
+            raise Stop("La dirección de nginx tiene que ser una IP.")
         password = sys.stdin.readline().rstrip("\n") if args.clave_por_entrada else ask_password()
         if len(password) < MIN_LENGTH:
             raise Stop(f"La contraseña necesita al menos {MIN_LENGTH} caracteres.")
@@ -220,29 +234,38 @@ def install(args) -> None:
     shutil.chown(DATA, USER, USER)
     DATA.chmod(0o700)
 
-    had_old = APP.exists()
-    swap(NEW, OLD)
-    UNIT.write_text(UNIT_TEXT)
-    COMMAND.write_text(COMMAND_TEXT)
-    COMMAND.chmod(0o755)
-    if not update:
-        as_app("-c", "import sys; from pbo.store import Store; s = Store(sys.argv[1]); "
-                     "s.settings['panel'].update(port=int(sys.argv[2]), username=sys.argv[3]); "
-                     "s.settings['schedule']['timezone'] = sys.argv[4]; s.save_settings()",
-               DATA, port, user, system_timezone())
-        as_app("-m", "pbo", "clave", stdin=password + "\n")
-    run("systemctl", "daemon-reload")
-    run("systemctl", "enable", "pbo")
-    run("systemctl", "restart", "pbo")
-    port = current_port()
-    say("Comprobando que el panel responde...")
-    if not healthy(port):
-        log = subprocess.run(["journalctl", "-u", "pbo", "-n", "20", "--no-pager"], capture_output=True, text=True).stdout
-        if update and had_old and OLD.exists():
-            swap(OLD, NEW)
-            run("systemctl", "restart", "pbo")
-            raise Stop(f"La versión nueva no arranca. He vuelto a dejar la anterior funcionando.\n{log}")
-        raise Stop(f"El panel no responde.\n{log}")
+    old_files = {f: f.read_text() for f in (UNIT, COMMAND) if f.exists()}
+    can_go_back = update and APP.exists()
+    try:
+        swap(NEW, OLD)
+        UNIT.write_text(UNIT_TEXT)
+        COMMAND.write_text(COMMAND_TEXT)
+        COMMAND.chmod(0o755)
+        if not update:
+            as_app("-c", "import sys; from pbo.store import Store; s = Store(sys.argv[1]); "
+                         "s.settings['panel'].update(port=int(sys.argv[2]), username=sys.argv[3], "
+                         "trusted_proxy=sys.argv[5]); "
+                         "s.settings['schedule']['timezone'] = sys.argv[4]; s.save_settings()",
+                   DATA, port, user, zone, proxy)
+            as_app("-m", "pbo", "clave", stdin=password + "\n")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "enable", "pbo")
+        run("systemctl", "restart", "pbo")
+        say("Comprobando que el panel responde...")
+        if not healthy(port):
+            log = subprocess.run(["journalctl", "-u", "pbo", "-n", "20", "--no-pager"], capture_output=True, text=True)
+            raise Stop(f"El panel no responde.\n{log.stdout}")
+    except (Stop, OSError) as e:
+        if not (can_go_back and OLD.exists()):
+            raise Stop(str(e)) from None
+        say("La versión nueva no funciona. Vuelvo a poner la anterior...")
+        swap(OLD, NEW)
+        for f, text in old_files.items():
+            f.write_text(text)
+        subprocess.run(["systemctl", "daemon-reload"], capture_output=True)
+        subprocess.run(["systemctl", "restart", "pbo"], capture_output=True)
+        state = "La anterior vuelve a funcionar." if healthy(port) else "La anterior tampoco responde: mira «pbo registro»."
+        raise Stop(f"{state}\n{e}") from None
     shutil.rmtree(OLD, ignore_errors=True)
     say(f"\nListo. Panel: http://{address()}:{port}")
     if not update:
@@ -276,6 +299,8 @@ def main() -> int:
     p = argparse.ArgumentParser(description="Instala, actualiza o quita el gestor de copias de Proxmox.")
     p.add_argument("--puerto", help="puerto del panel (8080 si no se dice)")
     p.add_argument("--usuario", help="usuario del panel")
+    p.add_argument("--zona", help="zona horaria, como Europe/Madrid")
+    p.add_argument("--nginx", help="IP de tu nginx, para saber desde dónde entra cada uno")
     p.add_argument("--clave-por-entrada", action="store_true", help="lee la contraseña de la entrada estándar")
     p.add_argument("--desinstalar", action="store_true", help="quita la app")
     p.add_argument("--borrar-datos", action="store_true", help="con --desinstalar, borra también los datos")

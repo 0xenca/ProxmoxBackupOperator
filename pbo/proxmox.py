@@ -88,8 +88,9 @@ class Proxmox:
         except (ValueError, AttributeError):
             raise ProxmoxError("Proxmox ha dado una respuesta que no se entiende") from None
 
-    def _get(self, path: str, **params):
-        return self._call("GET", path, params=params)
+    def _get(self, path: str, _timeout: float | None = None, **params):
+        extra = {"timeout": _timeout} if _timeout else {}
+        return self._call("GET", path, params=params, **extra)
 
     # --- Lectura -----------------------------------------------------------
 
@@ -102,6 +103,11 @@ class Proxmox:
     def config(self, node: str, kind: str, vmid: int) -> dict:
         return self._get(f"/nodes/{node}/{kind}/{vmid}/config") or {}
 
+    def is_running(self, node: str, kind: str, vmid: int) -> bool:
+        """Estado al momento. La lista general de Proxmox puede ir unos segundos por detrás."""
+        s = self._get(f"/nodes/{node}/{kind}/{vmid}/status/current") or {}
+        return s.get("status") == "running" and s.get("lock") != "backup"
+
     def storages(self, node: str) -> list[dict]:
         return self._get(f"/nodes/{node}/storage", content="backup") or []
 
@@ -109,7 +115,7 @@ class Proxmox:
         return self._get(f"/nodes/{node}/storage/{quote(storage)}/content", content="backup") or []
 
     def backup_config(self, node: str, volid: str) -> str:
-        return self._get(f"/nodes/{node}/vzdump/extractconfig", volume=volid) or ""
+        return self._get(f"/nodes/{node}/vzdump/extractconfig", _timeout=60, volume=volid) or ""
 
     def tasks(self, node: str, **params) -> list[dict]:
         return self._get(f"/nodes/{node}/tasks", source="all", **params) or []

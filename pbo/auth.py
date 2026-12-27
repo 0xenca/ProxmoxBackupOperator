@@ -48,9 +48,17 @@ class Auth:
             f = self.failures.get(ip, [])
             return int(f[-1] + LOCK_SECONDS - now) + 1 if len(f) >= MAX_FAILURES else 0
 
-    def failed(self, ip: str) -> None:
+    def attempt(self, ip: str) -> int:
+        """Apunta el intento antes de comprobarlo, para que muchos a la vez no se salten el límite.
+
+        Devuelve 0 si se puede intentar, o los segundos que faltan. Al acertar, `open` borra la cuenta."""
+        wait = self.locked_for(ip)
         with self.lock:
-            self.failures.setdefault(ip, []).append(self.clock())
+            f = self.failures.setdefault(ip, [])
+            if wait or len(f) >= MAX_FAILURES:
+                return wait or LOCK_SECONDS
+            f.append(self.clock())
+            return 0
 
     def open(self, user: str, ip: str) -> str:
         token = secrets.token_urlsafe(32)

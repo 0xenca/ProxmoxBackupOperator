@@ -134,14 +134,13 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
     @app.post("/entrar")
     def login(request: Request, data=Depends(_raw_form)):
         ip = client_ip(request)
-        wait = auth.locked_for(ip)
+        wait = auth.attempt(ip)
         name, password = str(data.get("username", ""))[:100], str(data.get("password", ""))[:1000]
         if wait:
             error = f"Demasiados intentos. Prueba otra vez dentro de {max(1, round(wait / 60))} minutos."
             return templates.TemplateResponse(request, "entrar.html", {"error": error}, status_code=429)
         valid = authlib.check_password(password, store.secrets["password"])
         if not (hmac.compare_digest(name.encode(), store.settings["panel"]["username"].encode()) and valid):
-            auth.failed(ip)
             store.audit("desconocido", "iniciar sesión", "", "rechazado", ip=ip)
             return templates.TemplateResponse(request, "entrar.html", {"error": "Usuario o contraseña incorrectos."},
                                               status_code=401)
@@ -243,7 +242,8 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
                     for c in sorted(service.copies, key=lambda c: (c["vmid"], c["name"] or "", -c["time"]))]
             pending = [r for r in rows if r["surplus"] and not (r["ours"] or r["authorized"]
                                                                 or store.settings["manage_external"])]
-        return page(request, "copias.html", session, rows=rows, pending=pending, tab="copias")
+            deleting = len(store.state["to_delete"])
+        return page(request, "copias.html", session, rows=rows, pending=pending, deleting=deleting, tab="copias")
 
     @app.post("/copias/proteger")
     def protect(request: Request, session=Depends(user), data=Depends(form)):
@@ -344,7 +344,13 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
             if token and not re.fullmatch(r"[A-Za-z0-9-]{8,100}", token):
                 raise NotAllowed("La clave del token no tiene el formato de Proxmox.")
             if moved:
+                if store.state["current"]:
+                    raise NotAllowed("Hay una copia en marcha. Espera a que termine para cambiar de servidor.")
                 p["cert_pem"] = ""
+                # Lo aprendido del servidor anterior no vale para este.
+                for key in ("usage", "task_cursor", "log_from"):
+                    store.state[key] = {}
+                store.save_state()
             p.update(host=host, port=port, token_id=token_id, tls=tls)
             if token:
                 k["proxmox_token"] = token

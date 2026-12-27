@@ -151,6 +151,7 @@ DEFAULT_STATE = {
     "task_cursor": {},  # nodo -> hasta dónde se ha leído el registro de tareas
     "log_from": {},  # nodo -> desde cuándo hay registro de tareas
     "last_review": None,
+    "to_delete": {},  # copias antiguas con permiso para borrarse -> intentos hechos
     "connection": {"ok": None, "error": "", "since": None},
 }
 
