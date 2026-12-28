@@ -44,6 +44,12 @@ bash /root/install.sh
 
 Te preguntará el puerto, el usuario, la zona horaria, la IP de tu nginx y la contraseña del panel. Al terminar te enseña la dirección para entrar.
 
+Si sale `invalid option nameset: pipefail`, el archivo ha pasado por Windows y tiene otros saltos de línea. Desde la versión 0.2.2 se corrige solo. Con una anterior, arréglalo así y vuelve a ejecutarlo:
+
+```sh
+sed -i 's/\r$//' /root/install.sh
+```
+
 ## 3. Conectar con Proxmox
 
 Entra en el panel y ve a **Ajustes**:

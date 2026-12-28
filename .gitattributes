@@ -1,0 +1,2 @@
+# Siempre saltos de línea de Linux, también al descargarlo en Windows: bash falla con los otros.
+* text=auto eol=lf

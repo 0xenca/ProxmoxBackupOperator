@@ -7,6 +7,10 @@
 #
 # Instala Python si falta y deja el resto a instalar.py. La app va dentro de este mismo
 # archivo (lo prepara construir.py); si no la lleva, usa la carpeta donde está.
+#
+# Si el archivo ha pasado por Windows, bash falla por sus saltos de línea. La orden que sigue los corrige
+# y vuelve a empezar. Tiene que ser la primera, ir en una sola línea y acabar en almohadilla.
+grep -q $'\r$' "$0" 2>/dev/null && sed -i 's/\r$//' "$0" && exec bash "$0" "$@" #
 set -euo pipefail
 
 fail() { printf '\nNo se ha podido terminar. %s\n' "$1" >&2; exit 1; }
