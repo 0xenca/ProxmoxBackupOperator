@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Instalador del gestor de copias. Se ejecuta como root dentro del contenedor.
-
-    python3 instalar.py                 instala, o actualiza si ya estaba
-    python3 instalar.py --desinstalar   lo quita; pregunta antes de borrar los datos
+"""Instala, actualiza o quita el gestor de copias. Lo lanza install.sh, como root y dentro del contenedor.
 
 Solo usa lo que trae Python, para poder arrancar en un Debian recién creado.
 """
@@ -17,10 +14,8 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.request
-import zipfile
 from pathlib import Path
 
 APP = Path("/opt/pbo")
@@ -130,16 +125,6 @@ def check_system() -> None:
         raise Stop("Este instalador es para Debian. Usa un contenedor de Debian 13.")
 
 
-def source(folder: Path) -> Path:
-    """La carpeta con el programa, también cuando el instalador es un único archivo .pyz."""
-    here = Path(sys.argv[0]).resolve()
-    if zipfile.is_zipfile(here):
-        with zipfile.ZipFile(here) as z:
-            z.extractall(folder)
-        return folder
-    return Path(__file__).resolve().parent
-
-
 def build(src: Path) -> None:
     """Prepara la versión nueva aparte, sin tocar la que esté funcionando."""
     say("Instalando lo que necesita Python (puede tardar un par de minutos)...")
@@ -224,8 +209,7 @@ def install(args) -> None:
         if len(password) < MIN_LENGTH:
             raise Stop(f"La contraseña necesita al menos {MIN_LENGTH} caracteres.")
 
-    with tempfile.TemporaryDirectory() as tmp:
-        build(source(Path(tmp)))
+    build(Path(__file__).resolve().parent)
     try:
         pwd.getpwnam(USER)
     except KeyError:
@@ -270,7 +254,7 @@ def install(args) -> None:
     say(f"\nListo. Panel: http://{address()}:{port}")
     if not update:
         say(f"Usuario: {user}. La app está en modo simulación: no copia ni borra nada hasta que tú lo cambies.")
-        say("Siguiente paso: entra, ve a Ajustes y conecta con Proxmox.")
+        say("Siguiente paso: entra y abre el asistente, que te guía para conectar con Proxmox.")
     say("Órdenes útiles: pbo estado, pbo registro, pbo reiniciar, pbo clave")
 
 
@@ -296,7 +280,7 @@ def uninstall(args) -> None:
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="Instala, actualiza o quita el gestor de copias de Proxmox.")
+    p = argparse.ArgumentParser(prog="bash install.sh", description="Instala, actualiza o quita el gestor de copias de Proxmox.")
     p.add_argument("--puerto", help="puerto del panel (8080 si no se dice)")
     p.add_argument("--usuario", help="usuario del panel")
     p.add_argument("--zona", help="zona horaria, como Europe/Madrid")

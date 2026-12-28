@@ -28,19 +28,18 @@ Este usuario no puede encender, apagar ni configurar máquinas. Proxmox usa el m
 ## 2. Crear el contenedor e instalar
 
 1. En Proxmox, crea un contenedor (CT) sin privilegios con la plantilla de **Debian 13**: 1 CPU, 512 MB de memoria y 4 GB de disco. Deja marcada la opción «Nesting» y ponle una IP fija.
-2. Copia el archivo `instalar-pbo.pyz` a tu servidor Proxmox.
+2. Copia el archivo `install.sh` a tu servidor Proxmox.
 3. En la consola del servidor, cambia `120` por el ID del contenedor:
 
 ```sh
-pct push 120 instalar-pbo.pyz /root/instalar-pbo.pyz
+pct push 120 install.sh /root/install.sh
 pct enter 120
 ```
 
 4. Ya dentro del contenedor:
 
 ```sh
-apt update && apt install -y python3
-python3 /root/instalar-pbo.pyz
+bash /root/install.sh
 ```
 
 Te preguntará el puerto, el usuario, la zona horaria, la IP de tu nginx y la contraseña del panel. Al terminar te enseña la dirección para entrar.
@@ -112,7 +111,7 @@ pbo clave       # cambiar la contraseña si la has olvidado
 
 **Actualizar:** ejecuta el instalador nuevo igual que la primera vez. Conserva tus datos y, si la versión nueva no arranca, vuelve a la anterior.
 
-**Desinstalar:** `python3 /root/instalar-pbo.pyz --desinstalar`. No toca las copias que ya hay en Proxmox.
+**Desinstalar:** `bash /root/install.sh --desinstalar`. No toca las copias que ya hay en Proxmox.
 
 ## 6. Restaurar una copia
 
