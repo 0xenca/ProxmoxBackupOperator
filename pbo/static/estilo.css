@@ -137,7 +137,7 @@ ol.how { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
 /* Móvil: cada fila pasa a ser un bloque de dos o tres líneas. */
 @media (max-width: 760px) {
   body { font-size: 15px; }
-  header { flex-wrap: wrap; padding: 6px 10px 0; } header strong { font-size: 1rem; }
+  header { flex-wrap: wrap; gap: 0 4px; padding: 6px 10px 0; } header .lang button.link { padding: 7px 4px; } header strong { font-size: 1rem; }
   nav { order: 3; width: 100%; justify-content: space-between; } nav a { padding: 8px 3px; font-size: .84rem; }
   main { padding: 8px; gap: 8px; }
   .head .actions { margin-left: 0; width: 100%; } .head .actions > * { flex: 1; text-align: center; } .head .actions button { width: 100%; }
