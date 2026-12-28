@@ -43,6 +43,7 @@ class Service:
         self.refreshed_at: float | None = None
         self.refresh_lock = threading.Lock()
         self.started_at = clock()
+        self.last_queued: list[str] = []
         self._last_try = 0.0
         self._clean_after = 0.0
         self._client: Proxmox | None = None
@@ -323,7 +324,8 @@ class Service:
 
     def review(self, who: str = AUTO) -> list[dict]:
         """Decide sobre todas las máquinas y pone en cola las que toquen."""
-        results = []
+        results, queued = [], []
+        cause = "revisión programada" if who == AUTO else f"«Revisar ahora», pulsado por {who}"
         with self.store.lock:
             mode = self.store.settings["mode"]
             for m in self.machines:
@@ -331,19 +333,27 @@ class Service:
                 real = self.may_act(m["vmid"], m["name"])
                 results.append({"vmid": m["vmid"], "name": m["name"], "action": d.action, "reason": d.reason,
                                 "simulated": not real})
-                if d.action == COPY and real:
-                    self._enqueue(m, who, manual=False, protected=False)
+                if d.action == COPY and real and self._enqueue(m, who, manual=False, protected=False, cause=cause):
+                    queued.append(f"{m['name']} ({m['vmid']})")
             self.store.state["last_review"] = self.clock()
             self.store.save_state()
         copies = sum(r["action"] == COPY for r in results)
         self.store.history.add({"kind": "revisión", "result": "correcto", "mode": mode, "who": who,
                                 "detail": f"{len(results)} máquinas revisadas, {copies} para copiar", "machines": results})
+        if who == AUTO:
+            self.store.audit(who, "revisar", detail=self.review_summary(results, queued))
+        self.last_queued = queued
         self.wake.set()
         return results
 
+    @staticmethod
+    def review_summary(results: list[dict], queued: list[str]) -> str:
+        return f"{len(results)} máquinas revisadas. " + (f"Puestas en cola: {', '.join(queued)}." if queued
+                                                         else "Ninguna puesta en cola.")
+
     # --- Cola ---------------------------------------------------------------------
 
-    def _enqueue(self, m: dict, who: str, manual: bool, protected: bool) -> bool:
+    def _enqueue(self, m: dict, who: str, manual: bool, protected: bool, cause: str) -> bool:
         current = self.store.state["current"]
         waiting = next((j for j in self.store.state["queue"] if j["vmid"] == m["vmid"]), None)
         if current and current["vmid"] == m["vmid"]:
@@ -353,7 +363,7 @@ class Service:
                 return False
             self.store.state["queue"].remove(waiting)  # la petición manual sustituye al reintento que esperaba
         self.store.state["queue"].append({"id": uuid.uuid4().hex, "vmid": m["vmid"], "name": m["name"], "who": who,
-                                          "manual": manual, "protected": protected, "attempt": 0, "not_before": 0,
+                                          "manual": manual, "protected": protected, "cause": cause, "attempt": 0, "not_before": 0,
                                           "day": datetime.fromtimestamp(self.clock(), self.tz).date().isoformat()})
         return True
 
@@ -368,10 +378,38 @@ class Service:
             m = self.machine(vmid)
             if not self.may_act(m["vmid"], m["name"]):
                 raise NotAllowed("La app está en modo simulación para esta máquina, así que no se copia.")
-            if not self._enqueue(m, who, manual=True, protected=protected):
+            if not self._enqueue(m, who, manual=True, protected=protected,
+                                 cause=f"«Copiar ahora», pulsado por {who}"):
                 raise NotAllowed("Esa máquina ya se está copiando.")
             self.store.save_state()
         self.wake.set()
+
+    def configure_machine(self, vmid: int, excluded: bool, days: int | None) -> tuple[str, bool]:
+        """Guarda los ajustes de una máquina. Al excluirla, sale de la cola la copia automática que esperaba:
+        si no, bastaría con volver a incluirla para que empezase fuera de su hora."""
+        with self.store.lock:
+            m = self.machine(vmid)
+            old = self.store.settings["machines"].get(m["key"], {})
+            self.store.settings["machines"][m["key"]] = {"excluded": excluded, "frequency_days": days}
+            self.store.save_settings()
+            queue = self.store.state["queue"]
+            stay = [j for j in queue if not excluded or j["manual"] or key_of(j["vmid"], j["name"]) != m["key"]]
+            removed = len(stay) < len(queue)
+            if removed:
+                self.store.state["queue"] = stay
+                self.store.save_state()
+
+        def yes(v):
+            return "sí" if v else "no"
+
+        def every(v):
+            return f"{v} días" if v else "la general"
+        changes = [f"{label}: {before} → {after}" for label, before, after in (
+            ("excluida", yes(old.get("excluded")), yes(excluded)),
+            ("frecuencia", every(old.get("frequency_days")), every(days))) if before != after]
+        if removed:
+            changes.append("quitada de la cola la copia que esperaba")
+        return "; ".join(changes) or "sin cambios", removed
 
     def unqueue(self, job_id: str) -> str:
         with self.store.lock:
@@ -380,7 +418,7 @@ class Service:
                 raise NotAllowed("Esa copia ya no está en la cola.")
             self.store.state["queue"].remove(job)
             self.store.save_state()
-            return key_of(job["vmid"], job["name"])
+            return f"Esperaba por: {job.get('cause') or 'petición anterior'}"
 
     def cancel_current(self) -> str:
         with self.store.lock:
@@ -389,9 +427,9 @@ class Service:
                 raise NotAllowed("No hay ninguna copia en marcha que se pueda cancelar.")
             current["cancelled"] = True
             self.store.save_state()
-            node, upid, key = current["node"], current["upid"], key_of(current["vmid"], current["name"])
+            node, upid = current["node"], current["upid"]
         self.client().stop_task(node, upid)
-        return key
+        return f"Tarea de Proxmox: {upid}"
 
     def take_job(self) -> dict | None:
         with self.store.lock:
@@ -521,6 +559,9 @@ class Service:
             if not upid:
                 raise
         self._set(cur, upid=upid)
+        self.store.audit(cur["who"], "empezar copia", vmid=cur["vmid"], name=cur["name"],
+                         detail=f"Motivo: {cur.get('cause') or 'petición anterior'}. Intento {cur['attempt'] + 1}. "
+                                f"Almacenamiento: {storage}. Tarea de Proxmox: {upid}")
         return None
 
     def _find_lost_task(self, cur: dict) -> str | None:
@@ -611,10 +652,12 @@ class Service:
             try:
                 self._delete(api, c, storage)
                 deleted.append(c["volid"])
-                self.store.audit(AUTO, "borrar copia", c["volid"], detail=f"Sustituida por {keep_volid}")
+                self.store.audit(AUTO, "borrar copia", c["volid"], vmid=c["vmid"], name=c["name"],
+                                 detail=f"Era del {rules.when(c['time'], self.tz)}. Sustituida por {keep_volid}")
             except (ProxmoxError, WriteBlocked) as e:
                 problems.append(str(e))
-                self.store.audit(AUTO, "borrar copia", c["volid"], "error", str(e))
+                self.store.audit(AUTO, "borrar copia", c["volid"], "error", str(e),
+                                 vmid=c["vmid"], name=c["name"])
 
     def _delete(self, api: Proxmox, c: dict, storage: str) -> None:
         upid = api.delete_backup(c["node"], storage, c["volid"], c["vmid"], c["name"])
@@ -713,7 +756,7 @@ class Service:
             if out["result"] == "error" and cur["attempt"] < len(delays):
                 retry_at = now + delays[cur["attempt"]] * 60
                 self.store.state["queue"].append({
-                    **{k: cur[k] for k in ("id", "vmid", "name", "who", "manual", "protected", "day")},
+                    **{k: cur[k] for k in ("id", "vmid", "name", "who", "manual", "protected", "day")}, "cause": cur.get("cause"),
                     # Para reconocer en el siguiente intento una copia que en realidad sí se hizo.
                     **{k: cur.get(k) for k in TRACE},
                     "attempt": cur["attempt"] + 1, "not_before": retry_at})
@@ -722,7 +765,14 @@ class Service:
         self.store.history.add({"kind": "copia", "vmid": cur["vmid"], "name": cur["name"], "who": cur["who"],
                                 "attempt": cur["attempt"] + 1, "started": cur["started"], "ended": now,
                                 "retry_at": retry_at, **out})
-        self.store.audit(cur["who"], "copiar", key_of(cur["vmid"], cur["name"]), out["result"], out["detail"])
+        facts = [out["detail"].rstrip(".")]
+        if out.get("volid"):
+            facts.append(f"{out['size'] / 1e9:.1f} GB en {max(1, round((now - cur['started']) / 60))} min")
+        facts.append(f"Copias anteriores borradas: {len(out['deleted'])}" if out.get("deleted") else "No se ha borrado ninguna copia")
+        if retry_at:
+            facts.append(f"Se reintenta el {rules.when(retry_at, self.tz)}")
+        self.store.audit(cur["who"], "terminar copia", out.get("volid", ""), out["result"], ". ".join(facts),
+                         vmid=cur["vmid"], name=cur["name"])
         if out["result"] == "correcto":
             minutes = max(1, round((now - cur["started"]) / 60))
             self.notifier.send(f"✅ {label}: copia hecha en {minutes} min, {out['size'] / 1e9:.1f} GB."

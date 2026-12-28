@@ -187,6 +187,7 @@ class Store:
             self._state.save(self.state)
 
     def audit(self, who: str, action: str, target: str = "", result: str = "correcto",
-              detail: str = "", ip: str = "") -> None:
+              detail: str = "", ip: str = "", vmid: int | None = None, name: str | None = None) -> None:
         self.audit_log.add({"who": who, "action": action, "target": str(target),
-                            "result": result, "detail": detail, "ip": ip})
+                            "result": result, "detail": detail, "ip": ip,
+                            **({"vmid": vmid, "name": name} if vmid is not None else {})})

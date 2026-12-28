@@ -22,6 +22,15 @@ from .service import NotAllowed
 HERE = Path(__file__).parent
 COOKIE = "pbo_session"
 API_USER, API_TOKEN = "copias@pve", "app"
+SETTING_NAMES = {
+    "mode": "modo", "test_machines": "máquinas de prueba", "keep_previous": "copias anteriores que se guardan",
+    "manage_external": "borrar también las que no hizo la app", "frequency_days": "frecuencia general en días",
+    "retry_minutes": "minutos entre reintentos", "proxmox.host": "dirección de Proxmox", "proxmox.port": "puerto de Proxmox",
+    "proxmox.token_id": "identificador del token", "proxmox.tls": "tipo de certificado", "proxmox.storage": "almacenamiento",
+    "schedule.time": "hora de la revisión", "schedule.weekdays": "días de revisión", "schedule.timezone": "zona horaria",
+    "telegram.enabled": "avisos activados", "telegram.chat_id": "chat de Telegram", "panel.username": "usuario del panel",
+    "panel.port": "puerto del panel", "panel.trusted_proxy": "IP de nginx",
+    "password": "contraseña del panel", "proxmox_token": "clave del token", "telegram_token": "clave del bot"}
 MODES = {"simulacion": "Simulación", "prueba": "Prueba con máquinas elegidas", "real": "Real"}
 WEEKDAYS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
 SECURITY_HEADERS = {
@@ -61,6 +70,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters.update(size=human_size, duration=human_time,
                                  when=lambda ts: rules.when(ts, service.tz) if ts else "—",
+                                 exact=lambda ts: datetime.fromtimestamp(ts, service.tz).strftime("%d/%m/%y %H:%M:%S"),
                                  short=lambda ts: datetime.fromtimestamp(ts, service.tz).strftime("%d/%m/%y %H:%M") if ts else "—")
     templates.env.globals.update(version=__version__, modes=MODES, weekdays=WEEKDAYS)
 
@@ -124,13 +134,30 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
 
     def act(request, session, path, action, target, fn, ok):
         """Ejecuta algo pedido desde el panel y lo deja en la auditoría, salga bien o mal."""
+        about = dict(zip(("vmid", "name"), machine_of(target)))
         try:
-            fn()
+            detail = fn()
         except (NotAllowed, ProxmoxError, WriteBlocked) as e:
-            store.audit(session["user"], action, target, "error", str(e), client_ip(request))
+            store.audit(session["user"], action, target, "error", str(e), client_ip(request), **about)
             return back(path, error=str(e))
-        store.audit(session["user"], action, target, ip=client_ip(request))
-        return back(path, ok=ok)
+        store.audit(session["user"], action, target, detail=detail if isinstance(detail, str) else "",
+                    ip=client_ip(request), **about)
+        return back(path, ok=ok() if callable(ok) else ok)
+
+    def machine_of(target) -> tuple:
+        """De qué máquina habla un apunte: su ID, «ID/nombre» o el archivo de una copia. Vacío si de ninguna."""
+        target = str(target)
+        m = re.match(r"(\d+)/(.+)$", target)
+        if m:
+            return int(m[1]), m[2]
+        with store.lock:
+            m = re.match(r"(\d+)(?:$|: )", target)
+            if m:
+                return int(m[1]), next((x["name"] for x in service.machines if x["vmid"] == int(m[1])), None)
+            m = re.search(r"vzdump-(?:qemu|lxc|openvz)-(\d+)-|backup/(?:vm|ct)/(\d+)/", target)
+            if m:
+                return int(m[1] or m[2]), store.state["copies"].get(target, {}).get("name")
+        return ()
 
     @app.get("/entrar")
     def login_page(request: Request):
@@ -185,7 +212,8 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
                              if copy and copy.get("config") and m["config"] else [],
                              "acts": service.may_act(m["vmid"], m["name"]),
                              "copying": (store.state["current"] or {}).get("vmid") == m["vmid"]})
-        return page(request, "maquinas.html", session, rows=rows, next_review=service.next_review(),
+        acting = [r["name"] for r in rows if r["acts"] and r["decision"].action == rules.COPY]
+        return page(request, "maquinas.html", session, rows=rows, acting=acting, next_review=service.next_review(),
                     recent=store.history.last(8), tab="maquinas")
 
     @app.get("/estado")
@@ -206,8 +234,10 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
         def run():
             if not service.configured() or not service.refresh():
                 raise NotAllowed("No se puede revisar sin conexión con Proxmox y con el almacenamiento.")
-            service.review(session["user"])
-        return act(request, session, "/", "revisar ahora", "", run, "Revisión hecha. El detalle está en el historial.")
+            results = service.review(session["user"])
+            return service.review_summary(results, service.last_queued)
+        return act(request, session, "/", "revisar ahora", "", run, lambda: "Revisión hecha. " + (f"Copias en cola: {', '.join(service.last_queued)}." if service.last_queued
+                                                 else "No se ha puesto ninguna copia en cola."))
 
     @app.post("/maquinas/{vmid}/copiar")
     def copy_now(vmid: int, request: Request, session=Depends(user), data=Depends(form)):
@@ -217,18 +247,20 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
 
     @app.post("/maquinas/{vmid}/ajustes")
     def machine_settings(vmid: int, request: Request, session=Depends(user), data=Depends(form)):
+        removed = [False]
+
         def run():
             raw = str(data.get("frequency_days", "")).strip()
             if raw and not (raw.isdigit() and 1 <= int(raw) <= 365):
                 raise NotAllowed("La frecuencia tiene que ser un número de días entre 1 y 365.")
-            with store.lock:
-                m = service.machine(vmid)
-                store.settings["machines"][m["key"]] = {"excluded": data.get("excluded") == "1",
-                                                        "frequency_days": int(raw) if raw else None}
-                store.save_settings()
-        detail = f"{vmid}: excluida={'sí' if data.get('excluded') == '1' else 'no'}, " \
-                 f"frecuencia={data.get('frequency_days') or 'general'}"
-        return act(request, session, "/", "cambiar ajustes de máquina", detail, run, "Guardado.")
+            detail, removed[0] = service.configure_machine(vmid, data.get("excluded") == "1", int(raw) if raw else None)
+            return detail
+
+        def message():
+            if removed[0]:
+                return "Guardado. Se ha quitado de la cola la copia automática que esperaba."
+            return f"Guardado. No se copia nada ahora: se valorará en la revisión del {rules.when(service.next_review(), service.tz)}."
+        return act(request, session, "/", "cambiar ajustes de máquina", vmid, run, message)
 
     @app.post("/cola/{job_id}/quitar")
     def unqueue(job_id: str, request: Request, session=Depends(user), data=Depends(form)):
@@ -279,7 +311,8 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
         response = act(request, session, "/copias", "autorizar borrado de copias antiguas", len(data.getlist("volid")),
                        run, "Autorizado. Se borrarán en unos segundos.")
         for v in chosen:
-            store.audit(session["user"], "autorizar borrado", v, ip=client_ip(request))
+            store.audit(session["user"], "autorizar borrado", v, ip=client_ip(request),
+                        **dict(zip(("vmid", "name"), machine_of(v))))
         return response
 
     # --- Historial y auditoría --------------------------------------------------------------
@@ -293,7 +326,14 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
 
     @app.get("/auditoria")
     def audit(request: Request, session=Depends(user)):
-        return page(request, "auditoria.html", session, entries=store.audit_log.last(300), tab="auditoria")
+        entries = []
+        for e in store.audit_log.last(300):
+            # Los apuntes de versiones anteriores solo llevaban el ID o el archivo.
+            vmid, name = (e["vmid"], e.get("name")) if "vmid" in e else machine_of(e.get("target", "")) or (None, None)
+            target = str(e.get("target") or "")
+            plain = vmid is not None and (target == str(vmid) or target.startswith(f"{vmid}/"))
+            entries.append({**e, "vmid": vmid, "name": name, "target": "" if plain else target})
+        return page(request, "auditoria.html", session, entries=entries, tab="auditoria")
 
     # --- Asistente de conexión -------------------------------------------------------------------
 
@@ -377,9 +417,11 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
             store.save_secrets()
             store.save_settings()
             after = _flat(settings)
-        diff = [f"{k}: {before.get(k)} → {after.get(k)}" for k in sorted({*before, *after})
+        def shown(v):
+            return "sí" if v is True else "no" if v is False else "vacío" if v in ("", None, []) else v
+        diff = [f"{SETTING_NAMES.get(k, k)}: {shown(before.get(k))} → {shown(after.get(k))}" for k in sorted({*before, *after})
                 if before.get(k) != after.get(k) and k != "proxmox.cert_pem"]
-        diff += [f"{k}: cambiada" for k in secrets if secrets[k] != secrets_before[k]]
+        diff += [f"{SETTING_NAMES.get(k, k)}: cambiada" for k in secrets if secrets[k] != secrets_before[k]]
         store.audit(session["user"], "cambiar ajustes", section, detail="; ".join(diff) or "sin cambios",
                     ip=client_ip(request))
         return back(path, ok="Guardado.")

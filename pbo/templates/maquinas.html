@@ -3,14 +3,17 @@
 {% block main %}
 <section class="head">
   <h1>Máquinas</h1>
-  <span><strong>{{ rows|length }}</strong> en total</span>
+  <span><strong>{{ rows|length }}</strong> en total</span> <span class="badge warn" data-shown hidden></span>
   <span><strong>{{ rows|selectattr('decision.action', 'eq', 'copiar')|list|length }}</strong> para copiar</span>
   <span><strong>{{ rows|selectattr('running')|list|length }}</strong> encendidas</span>
   <span class="muted">Próxima revisión: {{ next_review|when }}</span>
   <span class="muted">Datos leídos: {{ refreshed_at|when }}</span>
   <div class="actions">
     <form method="post" action="/actualizar">{{ csrf_field(csrf) }}<button>Actualizar</button></form>
-    <form method="post" action="/revisar">{{ csrf_field(csrf) }}<button class="primary">Revisar ahora</button></form>
+    {% if acting %}<details class="pop go"><summary>Revisar y copiar ahora</summary>
+    <form method="post" action="/revisar" class="stack">{{ csrf_field(csrf) }}<p>Con lo que se sabe ahora, empezaría a copiar <strong>sin esperar a la hora programada</strong>: {{ acting|join(', ') }}.</p>
+      <button class="primary">Sí, revisar y copiar</button></form></details>
+    {% else %}<form method="post" action="/revisar">{{ csrf_field(csrf) }}<button class="primary">Revisar ahora</button></form>{% endif %}
   </div>
 </section>
 
@@ -28,8 +31,8 @@
 {% endif %}
 
 {% if rows %}
-<section class="table"><table>
-<thead><tr><th>ID</th><th>Máquina</th><th>Estado</th><th>Decisión</th><th>Motivo</th><th>Última copia</th><th class="opt">Tamaño</th><th class="opt">Tipo</th><th class="opt">Servidor</th><th></th></tr></thead>
+<section class="table"><table data-filter="maquinas">
+<thead><tr><th data-f="text">ID</th><th data-f="text">Máquina</th><th data-f="list">Estado</th><th data-f="list">Decisión</th><th data-f="text">Motivo</th><th data-f="text">Última copia</th><th class="opt">Tamaño</th><th class="opt" data-f="list">Tipo</th><th class="opt" data-f="list">Servidor</th><th></th></tr></thead>
 {% for m in rows %}
 <tbody>
 <tr>

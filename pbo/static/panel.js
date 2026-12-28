@@ -34,3 +34,48 @@ for (const button of document.querySelectorAll("button[data-more]")) {
     button.setAttribute("aria-expanded", String(!row.hidden));
   });
 }
+
+// Filtros en las cabeceras: `data-f="text"` busca y `data-f="list"` elige uno de los valores que hay en la columna.
+for (const table of document.querySelectorAll("table[data-filter]")) {
+  const heads = [...table.tHead.rows[0].cells], bodies = [...table.tBodies], key = "filtro-" + table.dataset.filter;
+  const value = (body, i) => body.rows[0].cells[i].textContent.trim().replace(/\s+/g, " ");
+  const plain = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const row = table.tHead.insertRow(), fields = [];
+  row.className = "filters";
+  let saved = {};
+  try { saved = JSON.parse(sessionStorage.getItem(key)) || {}; } catch { /* sin almacenamiento */ }
+  heads.forEach((head, i) => {
+    const cell = row.appendChild(document.createElement("th"));
+    if (head.classList.contains("opt")) cell.className = "opt";
+    if (!head.dataset.f) return;
+    const list = head.dataset.f === "list", field = document.createElement(list ? "select" : "input");
+    field.setAttribute("aria-label", "Filtrar por " + head.textContent);
+    if (list) {
+      field.add(new Option(matchMedia("(max-width: 760px)").matches ? head.textContent : "todo", ""));
+      for (const v of [...new Set(bodies.map((b) => value(b, i)))].sort()) field.add(new Option(v, v));
+    } else field.placeholder = head.textContent;
+    field.value = saved[head.textContent] ?? "";
+    if (field.selectedIndex === -1) field.value = "";
+    field.addEventListener("input", apply);
+    cell.append(field);
+    fields.push({ field, i, list, name: head.textContent });
+  });
+  const clear = document.createElement("button");
+  clear.type = "button"; clear.className = "link"; clear.textContent = "Limpiar";
+  clear.addEventListener("click", () => { fields.forEach((f) => { f.field.value = ""; }); apply(); });
+  row.lastElementChild.append(clear);
+  function apply() {
+    const on = fields.filter((f) => f.field.value.trim());
+    let shown = 0;
+    for (const body of bodies) {
+      const ok = on.every(({ field, i, list }) => list ? value(body, i) === field.value : plain(value(body, i)).includes(plain(field.value.trim())));
+      body.hidden = !ok;
+      shown += ok;
+    }
+    const count = document.querySelector("[data-shown]");
+    if (count) { count.hidden = !on.length; count.textContent = `Filtro: ${shown} de ${bodies.length}`; }
+    clear.hidden = !on.length;
+    try { sessionStorage.setItem(key, JSON.stringify(Object.fromEntries(on.map((f) => [f.name, f.field.value])))); } catch { /* da igual */ }
+  }
+  apply();
+}

@@ -145,6 +145,50 @@ def test_wizard_explains_a_wrong_key(site, w):
     assert "rechaza el token" in site.get("/conectar").text
 
 
+def test_saving_a_machine_never_starts_a_copy(site, w):
+    """Excluir una máquina que esperaba en la cola y volver a incluirla la copiaba fuera de su hora."""
+    w.pve.guest(100, "a")
+    w.pve.guest(101, "b")
+    login(site)
+    w.service.refresh()
+    assert "a (100), b (101)" in post(site, "/revisar").text
+    assert "quitado de la cola" in post(site, "/maquinas/101/ajustes", excluded="1").text
+    assert "No se copia nada ahora" in post(site, "/maquinas/101/ajustes").text
+    w.service._monitor_step()
+    w.work()
+    assert w.of(100) and not w.of(101)
+    w.clock.advance(86400)
+    w.service.monitor_once(), w.work()
+    assert w.of(101), "en la revisión programada sí se copia"
+
+
+def test_excluding_keeps_a_copy_asked_by_hand(site, w):
+    w.pve.guest(100, "a")
+    login(site)
+    w.service.refresh()
+    post(site, "/maquinas/100/copiar")
+    post(site, "/maquinas/100/ajustes", excluded="1")
+    assert w.work() and w.of(100)
+
+
+def test_audit_names_the_machine_and_the_cause(site, w):
+    w.pve.guest(100, "contabilidad")
+    login(site)
+    w.service.refresh()
+    w.store.audit("admin", "pedir copia", "100")  # como lo apuntaban las versiones anteriores
+    post(site, "/maquinas/100/ajustes", excluded="1", frequency_days="3")
+    post(site, "/maquinas/100/ajustes")
+    post(site, "/maquinas/100/copiar")
+    w.work()
+    post(site, "/copias/proteger", volid=w.of(100)[0], protected="1")
+    entries = {e["action"]: e for e in w.store.audit_log.last()}
+    assert entries["empezar copia"]["name"] == "contabilidad" and "pulsado por admin" in entries["empezar copia"]["detail"]
+    assert "4.0 GB" in entries["terminar copia"]["detail"]
+    page = site.get("/auditoria").text
+    assert page.count("<strong>contabilidad</strong>") == 7
+    assert "excluida: no → sí; frecuencia: la general → 3 días" in page
+
+
 def test_how_many_previous_copies_to_keep(site, w):
     login(site)
     for bad in ("", "-1", "x", "101"):
