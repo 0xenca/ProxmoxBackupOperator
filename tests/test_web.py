@@ -202,7 +202,7 @@ def test_old_audit_entries_read_in_plain_words(site, w):
 
 def test_filters_search_everything_kept(site, w):
     login(site)
-    w.store.audit("admin", "acción rara", "118", "error", "Falló el Túnel", vmid=118, name="w11-plantilla")
+    w.store.audit("admin", "acción rara", "118", "error", "Falló el Túnel", vmid=118, name="win-plantilla")
     for i in range(250):
         w.store.audit("admin", "otra")
     assert "Acción rara" not in site.get("/auditoria").text
@@ -211,10 +211,10 @@ def test_filters_search_everything_kept(site, w):
         assert "Acción rara" in page and "Filtro: 1 de" in page and ">Otra<" not in page, q
     assert "Nada coincide" in site.get("/auditoria?detalle=zzz").text
     assert "<b>" not in site.get("/auditoria?detalle=%22%3E%3Cb%3E").text
-    w.store.history.add({"kind": "copia", "vmid": 118, "name": "w11-plantilla", "result": "correcto", "detail": "x",
+    w.store.history.add({"kind": "copia", "vmid": 118, "name": "win-plantilla", "result": "correcto", "detail": "x",
                          "started": 1, "ended": 2, "size": 5})
-    assert "w11-plantilla" in site.get("/historial?que=118").text
-    assert "w11-plantilla" in site.get("/historial?que=copia+de+w11").text
+    assert "win-plantilla" in site.get("/historial?que=118").text
+    assert "win-plantilla" in site.get("/historial?que=copia+de+win").text
     assert "Nada coincide" in site.get("/historial?que=119").text
 
 

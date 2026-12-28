@@ -1,4 +1,4 @@
-"""Arranque: `python -m pbo` (servicio) o `python -m pbo clave` (cambiar la contraseña desde la consola)."""
+"""Arranque: `python -m pbo` (servicio) o `python -m pbo password` (cambiar la contraseña desde la consola)."""
 
 import getpass
 import logging
@@ -8,6 +8,7 @@ import sys
 import uvicorn
 
 from .auth import MIN_LENGTH, hash_password
+from .i18n import translate
 from .service import Service
 from .store import CorruptFile, Store
 from .web import create_app
@@ -16,19 +17,22 @@ DATA = os.environ.get("PBO_DATA", "/var/lib/pbo")
 
 
 def set_password(store: Store) -> int:
+    def tr(text: str) -> str:
+        return translate(text, store.settings["language"])
     if sys.stdin.isatty():
-        first = getpass.getpass("Contraseña nueva del panel: ")
-        if first != getpass.getpass("Repítela: "):
-            print("No coinciden.")
+        first = getpass.getpass(tr("Contraseña nueva del panel: "))
+        if first != getpass.getpass(tr("Repítela: ")):
+            print(tr("No coinciden."))
             return 1
     else:
         first = sys.stdin.readline().rstrip("\n")
     if len(first) < MIN_LENGTH:
-        print(f"Necesita al menos {MIN_LENGTH} caracteres.")
+        print(tr(f"Necesita al menos {MIN_LENGTH} caracteres."))
         return 1
     store.secrets["password"] = hash_password(first)
     store.save_secrets()
     store.audit("consola", "cambiar contraseña del panel")
+    print(tr("Contraseña cambiada."))
     return 0
 
 
@@ -37,12 +41,13 @@ def main() -> int:
     try:
         store = Store(DATA)
     except CorruptFile as e:
-        print(f"{e}. Recupera la carpeta de datos desde una copia de este contenedor.", file=sys.stderr)
+        text = f"{e}. Recupera la carpeta de datos desde una copia de este contenedor."
+        print(translate(text, "en"), text, sep="\n", file=sys.stderr)  # sin ajustes no se sabe el idioma
         return 1
-    if sys.argv[1:] == ["clave"]:
+    if sys.argv[1:] in (["clave"], ["password"]):
         return set_password(store)
     if not store.secrets["password"]:
-        print("Falta la contraseña del panel. Ejecuta: python -m pbo clave", file=sys.stderr)
+        print(translate("Falta la contraseña del panel. Ejecuta: python -m pbo clave", store.settings["language"]), file=sys.stderr)
         return 1
     service = Service(store)
     server: uvicorn.Server

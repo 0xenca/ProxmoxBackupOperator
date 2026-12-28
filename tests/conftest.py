@@ -43,6 +43,7 @@ class World:
         self.store.settings["proxmox"].update(host="127.0.0.1", port=self.pve.port, token_id=TOKEN_ID,
                                               cert_pem=self.pve.cert_pem, storage=STORAGE)
         self.store.settings["schedule"]["timezone"] = "UTC"
+        self.store.settings["language"] = "es"
         self.store.settings["mode"] = "real"
         self.store.secrets["proxmox_token"] = TOKEN
         self.store.save_settings()

@@ -20,6 +20,8 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from pbo.i18n import LANGUAGES, translate
+
 APP = Path("/opt/pbo")
 NEW = Path("/opt/pbo.nuevo")
 OLD = Path("/opt/pbo.anterior")
@@ -28,9 +30,10 @@ UNIT = Path("/etc/systemd/system/pbo.service")
 COMMAND = Path("/usr/local/bin/pbo")
 USER = "pbo"
 MIN_LENGTH = 10
+language = "en"
 
 UNIT_TEXT = f"""[Unit]
-Description=Gestor de copias de Proxmox
+Description=Proxmox Backup Operator
 After=network-online.target
 Wants=network-online.target
 
@@ -52,19 +55,18 @@ WantedBy=multi-user.target
 """
 
 COMMAND_TEXT = f"""#!/bin/sh
-# Órdenes del gestor de copias.
+# Órdenes del gestor de copias, en inglés y en español.
 case "$1" in
-  estado) exec systemctl status pbo --no-pager ;;
-  registro) exec journalctl -u pbo -n 100 --no-pager ;;
-  reiniciar) exec systemctl restart pbo ;;
-  clave)
+  status|estado) exec systemctl status pbo --no-pager ;;
+  log|registro) exec journalctl -u pbo -n 100 --no-pager ;;
+  restart|reiniciar) exec systemctl restart pbo ;;
+  password|clave)
     systemctl stop pbo
-    cd {APP} && runuser -u {USER} -- env PBO_DATA={DATA} venv/bin/python -m pbo clave
+    cd {APP} && runuser -u {USER} -- env PBO_DATA={DATA} venv/bin/python -m pbo password
     r=$?
     systemctl start pbo
-    [ $r -eq 0 ] && echo "Contraseña cambiada."
     exit $r ;;
-  *) echo "Uso: pbo estado | registro | reiniciar | clave"; exit 1 ;;
+  *) echo "pbo status | log | restart | password"; echo "pbo estado | registro | reiniciar | clave"; exit 1 ;;
 esac
 """
 
@@ -73,8 +75,32 @@ class Stop(Exception):
     """Algo impide seguir. El texto es para la persona."""
 
 
+def tr(text: str) -> str:
+    return translate(text, language)
+
+
+def detect_language() -> str:
+    """El de la app si ya está instalada; si no, el del sistema. Si no es ninguno de los que hay, inglés."""
+    try:
+        return json.loads((DATA / "ajustes.json").read_text(encoding="utf-8")).get("language", "es")
+    except (OSError, ValueError, AttributeError):
+        pass
+    found = next((os.environ[k] for k in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(k)), "")
+    if found.split(".")[0] in ("", "C", "POSIX"):
+        # Al entrar con `pct enter` puede no haber idioma en el entorno, aunque el sistema lo tenga puesto.
+        for name in ("/etc/locale.conf", "/etc/default/locale"):
+            try:
+                m = re.search(r'^\s*(?:LC_ALL|LC_MESSAGES|LANG)="?([^"\n]+)', Path(name).read_text(), re.M)
+            except OSError:
+                continue
+            if m:
+                found = m[1]
+                break
+    return found[:2] if found[:2] in LANGUAGES else "en"
+
+
 def say(text: str) -> None:
-    print(text, flush=True)
+    print(tr(text), flush=True)
 
 
 def run(*args, **kw) -> subprocess.CompletedProcess:
@@ -85,15 +111,16 @@ def run(*args, **kw) -> subprocess.CompletedProcess:
 
 
 def ask(question: str, default: str) -> str:
+    question = tr(question)
     return input(f"{question} [{default}]: " if default else f"{question}: ").strip() or default
 
 
 def ask_password() -> str:
     while True:
-        first = getpass.getpass(f"Contraseña para entrar en el panel (mínimo {MIN_LENGTH} caracteres): ")
+        first = getpass.getpass(tr(f"Contraseña para entrar en el panel (mínimo {MIN_LENGTH} caracteres): "))
         if len(first) < MIN_LENGTH:
             say("Es demasiado corta.")
-        elif first != getpass.getpass("Repítela: "):
+        elif first != getpass.getpass(tr("Repítela: ")):
             say("No coinciden.")
         else:
             return first
@@ -153,7 +180,7 @@ def healthy(port: int) -> bool:
     for _ in range(30):
         try:
             with opener.open(f"http://127.0.0.1:{port}/entrar", timeout=3) as r:
-                if b"Gestor de copias" in r.read():
+                if b"/static/estilo.css" in r.read():
                     return True
         except OSError:
             pass
@@ -185,7 +212,7 @@ def address() -> str:
             s.connect(("192.0.2.1", 9))  # no envía nada: solo pregunta por qué interfaz saldría
             return s.getsockname()[0]
         except OSError:
-            return "IP-del-contenedor"
+            return tr("IP-del-contenedor")
 
 
 def install(args) -> None:
@@ -238,10 +265,10 @@ def install(args) -> None:
         if not update:
             as_app("-c", "import sys; from pbo.store import Store; s = Store(sys.argv[1]); "
                          "s.settings['panel'].update(port=int(sys.argv[2]), username=sys.argv[3], "
-                         "trusted_proxy=sys.argv[5]); "
+                         "trusted_proxy=sys.argv[5]); s.settings['language'] = sys.argv[6]; "
                          "s.settings['schedule']['timezone'] = sys.argv[4]; s.save_settings()",
-                   DATA, port, user, zone, proxy)
-            as_app("-m", "pbo", "clave", stdin=password + "\n")
+                   DATA, port, user, zone, proxy, language)
+            as_app("-m", "pbo", "password", stdin=password + "\n")
         run("systemctl", "daemon-reload")
         run("systemctl", "enable", "pbo")
         run("systemctl", "restart", "pbo")
@@ -271,7 +298,8 @@ def install(args) -> None:
 def uninstall(args) -> None:
     if os.geteuid() != 0:
         raise Stop("Ejecútalo como root.")
-    if not args.si and input("¿Quitar el gestor de copias? Las copias que ya hay en Proxmox no se tocan. (si/no): ").strip().lower() not in ("si", "sí"):
+    if not args.si and input(
+            tr("¿Quitar el gestor de copias? Las copias que ya hay en Proxmox no se tocan. (si/no): ")).strip().lower() not in ("si", "sí", "yes"):
         raise Stop("No se ha quitado nada.")
     subprocess.run(["systemctl", "disable", "--now", "pbo"], capture_output=True)
     UNIT.unlink(missing_ok=True)
@@ -280,7 +308,7 @@ def uninstall(args) -> None:
     for folder in (APP, NEW, OLD):
         shutil.rmtree(folder, ignore_errors=True)
     erase = args.borrar_datos or (not args.si and DATA.exists() and input(
-        "¿Borrar también tus ajustes, claves, historial y auditoría? Escribe BORRAR para hacerlo: ").strip() == "BORRAR")
+        tr("¿Borrar también tus ajustes, claves, historial y auditoría? Escribe BORRAR para hacerlo: ")).strip() in ("BORRAR", "DELETE"))
     if erase:
         shutil.rmtree(DATA, ignore_errors=True)
         subprocess.run(["userdel", USER], capture_output=True)
@@ -290,23 +318,31 @@ def uninstall(args) -> None:
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(prog="bash install.sh", description="Instala, actualiza o quita el gestor de copias de Proxmox.")
-    p.add_argument("--puerto", help="puerto del panel (8080 si no se dice)")
-    p.add_argument("--usuario", help="usuario del panel")
-    p.add_argument("--zona", help="zona horaria, como Europe/Madrid")
-    p.add_argument("--nginx", help="IP de tu nginx, para saber desde dónde entra cada uno")
-    p.add_argument("--clave-por-entrada", action="store_true", help="lee la contraseña de la entrada estándar")
-    p.add_argument("--desinstalar", action="store_true", help="quita la app")
-    p.add_argument("--borrar-datos", action="store_true", help="con --desinstalar, borra también los datos")
-    p.add_argument("--si", action="store_true", help="con --desinstalar, no pregunta y conserva los datos")
+    global language
+    given = next((sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a in ("--language", "--idioma")), None) \
+        or next((a.split("=", 1)[1] for a in sys.argv if a.startswith(("--language=", "--idioma="))), None)
+    language = given if given in LANGUAGES else detect_language()
+    p = argparse.ArgumentParser(prog="bash install.sh", description=tr("Instala, actualiza o quita el gestor de copias de Proxmox."))
+    p.add_argument("--language", "--idioma", choices=sorted(LANGUAGES), help=tr("idioma de la app y del instalador: es o en"))
+    p.add_argument("--port", "--puerto", dest="puerto", help=tr("puerto del panel (8080 si no se dice)"))
+    p.add_argument("--user", "--usuario", dest="usuario", help=tr("usuario del panel"))
+    p.add_argument("--timezone", "--zona", dest="zona", help=tr("zona horaria, como Europe/Madrid"))
+    p.add_argument("--nginx", help=tr("IP de tu nginx, para saber desde dónde entra cada uno"))
+    p.add_argument("--password-stdin", "--clave-por-entrada", dest="clave_por_entrada", action="store_true",
+                   help=tr("lee la contraseña de la entrada estándar"))
+    p.add_argument("--uninstall", "--desinstalar", dest="desinstalar", action="store_true", help=tr("quita la app"))
+    p.add_argument("--delete-data", "--borrar-datos", dest="borrar_datos", action="store_true",
+                   help=tr("con --desinstalar, borra también los datos"))
+    p.add_argument("--yes", "--si", dest="si", action="store_true",
+                   help=tr("con --desinstalar, no pregunta y conserva los datos"))
     args = p.parse_args()
     try:
         uninstall(args) if args.desinstalar else install(args)
     except Stop as e:
-        print(f"\nNo se ha podido terminar. {e}", file=sys.stderr)
+        print(tr(f"\nNo se ha podido terminar. {e}"), file=sys.stderr)
         return 1
     except (KeyboardInterrupt, EOFError):
-        print("\nInterrumpido.", file=sys.stderr)
+        print(tr("\nInterrumpido."), file=sys.stderr)
         return 1
     return 0
 

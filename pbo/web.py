@@ -2,21 +2,22 @@
 
 import hmac
 import re
-import unicodedata
 import socket
+import unicodedata
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from zoneinfo import available_timezones
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
 
 from . import __version__, auth as authlib, proxmox, rules, stats
 from .auth import Auth
+from .i18n import LANGUAGES, translate
 from .notify import send_telegram
 from .proxmox import ProxmoxError, WriteBlocked
 from .service import NotAllowed
@@ -24,9 +25,9 @@ from .store import LOG_DAYS
 
 HERE = Path(__file__).parent
 COOKIE = "pbo_session"
-API_USER, API_TOKEN = "copias@pve", "app"
+TOKEN_EXAMPLE = "copias@pve!app"  # usuario y token que propone el asistente
 SETTING_NAMES = {
-    "mode": "modo", "test_machines": "máquinas de prueba", "keep_previous": "copias anteriores que se guardan",
+    "mode": "modo", "language": "idioma", "test_machines": "máquinas de prueba", "keep_previous": "copias anteriores que se guardan",
     "manage_external": "borrar también las que no hizo la app", "frequency_days": "frecuencia general en días",
     "retry_minutes": "minutos entre reintentos", "proxmox.host": "dirección de Proxmox", "proxmox.port": "puerto de Proxmox",
     "proxmox.token_id": "identificador del token", "proxmox.tls": "tipo de certificado", "proxmox.storage": "almacenamiento",
@@ -34,7 +35,7 @@ SETTING_NAMES = {
     "telegram.enabled": "avisos activados", "telegram.chat_id": "chat de Telegram", "panel.username": "usuario del panel",
     "panel.port": "puerto del panel", "panel.trusted_proxy": "IP de nginx",
     "password": "contraseña del panel", "proxmox_token": "clave del token", "telegram_token": "clave del bot"}
-MODES = {"simulacion": "Simulación", "prueba": "Prueba con máquinas elegidas", "real": "Real"}
+MODES = ("simulacion", "prueba", "real")
 WEEKDAYS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
@@ -42,6 +43,9 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin",
     "Cache-Control": "no-store",
 }
+
+
+PAGES = ("/", "/copias", "/historial", "/auditoria", "/analiticas", "/ajustes", "/conectar")
 
 
 class LoginNeeded(Exception):
@@ -73,11 +77,22 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
     auth = Auth()
     app.state.auth = auth
     templates = Jinja2Templates(directory=HERE / "templates")
+
+    def lang() -> str:
+        return store.settings["language"]
+
+    def tr(text) -> str:
+        """Traduce al enseñar lo que la app guarda o responde en español."""
+        return translate(str(text or ""), lang())
+
+    def literal(source: str, **values) -> Markup:
+        """Un texto fijo de las plantillas. Los valores se escapan."""
+        return Markup(translate(source, lang())).format(**values) if values else Markup(translate(source, lang()))
+
     templates.env.filters.update(size=human_size, duration=human_time,
-                                 when=lambda ts: rules.when(ts, service.tz) if ts else "—",
-                                 exact=lambda ts: datetime.fromtimestamp(ts, service.tz).strftime("%d/%m/%y %H:%M:%S"),
-                                 short=lambda ts: datetime.fromtimestamp(ts, service.tz).strftime("%d/%m/%y %H:%M") if ts else "—")
-    templates.env.globals.update(version=__version__, log_days=LOG_DAYS, modes=MODES, weekdays=WEEKDAYS)
+                                 t=tr, when=lambda ts: tr(rules.when(ts, service.tz)) if ts else "—",
+                                 short=lambda ts: tr(rules.short(ts, service.tz)) if ts else "—")
+    templates.env.globals.update(version=__version__, log_days=LOG_DAYS, weekdays=WEEKDAYS, languages=LANGUAGES, lang=lang, _=literal)
 
     # --- Acceso ----------------------------------------------------------------
 
@@ -118,7 +133,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
 
     @app.exception_handler(BadToken)
     async def _bad_token(request, exc):
-        return HTMLResponse("La página había caducado. Vuelve atrás, recárgala y repite la acción.", 403)
+        return HTMLResponse(tr("La página había caducado. Vuelve atrás, recárgala y repite la acción."), 403)
 
     def page(request: Request, name: str, session: dict, **ctx):
         with store.lock:
@@ -170,7 +185,15 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
     def login_page(request: Request):
         if auth.session(request.cookies.get(COOKIE)):
             return RedirectResponse("/", 303)
-        return templates.TemplateResponse(request, "entrar.html", {"error": None})
+        return login_view(request)
+
+    def login_view(request: Request, error: str = "", status: int = 200):
+        # Antes de entrar, el idioma va en la dirección. Se guarda al entrar.
+        chosen = request.query_params.get("idioma")
+        chosen = chosen if chosen in LANGUAGES else ""
+        now = chosen or lang()
+        words = {"lang": lambda: now, "_": lambda x: Markup(translate(x, now)), "chosen": chosen, "error": translate(error, now)}
+        return templates.TemplateResponse(request, "entrar.html", words, status_code=status)
 
     @app.post("/entrar")
     def login(request: Request, data=Depends(_raw_form)):
@@ -179,14 +202,14 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
         name, password = str(data.get("username", ""))[:100], str(data.get("password", ""))[:1000]
         if wait:
             error = f"Demasiados intentos. Prueba otra vez dentro de {max(1, round(wait / 60))} minutos."
-            return templates.TemplateResponse(request, "entrar.html", {"error": error}, status_code=429)
+            return login_view(request, error, 429)
         valid = authlib.check_password(password, store.secrets["password"])
         if not (hmac.compare_digest(name.encode(), store.settings["panel"]["username"].encode()) and valid):
             store.audit("desconocido", "iniciar sesión", "", "rechazado", ip=ip)
-            return templates.TemplateResponse(request, "entrar.html", {"error": "Usuario o contraseña incorrectos."},
-                                              status_code=401)
+            return login_view(request, "Usuario o contraseña incorrectos.", 401)
         token = auth.open(name, ip)
         store.audit(name, "iniciar sesión", ip=ip)
+        set_language(request.query_params.get("idioma"), name, ip)
         response = RedirectResponse("/", 303)
         peer = request.client.host if request.client else ""
         https = request.url.scheme == "https" or (peer and peer == store.settings["panel"]["trusted_proxy"]
@@ -194,6 +217,21 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
         response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=bool(https),
                             max_age=authlib.SESSION_SECONDS)
         return response
+
+    def set_language(language, who: str, ip: str) -> None:
+        with store.lock:
+            before = lang()
+            if language not in LANGUAGES or language == before:
+                return
+            store.settings["language"] = language
+            store.save_settings()
+        store.audit(who, "cambiar idioma", detail=f"idioma: {LANGUAGES[before]} → {LANGUAGES[language]}", ip=ip)
+
+    @app.post("/idioma")
+    def choose_language(request: Request, session=Depends(user), data=Depends(form)):
+        set_language(data.get("language"), session["user"], client_ip(request))
+        path = str(data.get("back", ""))
+        return RedirectResponse(path if path in PAGES else "/", 303)
 
     @app.post("/salir")
     def logout(request: Request, session=Depends(user), data=Depends(form)):
@@ -347,21 +385,21 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
             detail.append(f"Copias anteriores borradas: {len(e['deleted'])}.")
         if len(detail) > 1 and text and text[-1] not in ".!?":
             detail[0] = text + "."
-        what = str(e.get("kind", "")).capitalize() + (f" de {e['name']}" if e.get("name") else "")
-        return {**e, "fecha": date_text(e), "que": what, "detalle": " ".join(detail),
-                "maquina": str(e["vmid"]) if e.get("name") else "", "quien": e.get("who") or "",
+        what = tr(e.get("kind")).capitalize() + (f" {tr('de')} {e['name']}" if e.get("name") else "")
+        return {**e, "fecha": tr(date_text(e)), "que": what, "detalle": " ".join(tr(x) for x in detail),
+                "maquina": str(e["vmid"]) if e.get("name") else "", "quien": tr(e.get("who")),
                 "resultado": e.get("result", "")}
 
     def audit_row(e: dict) -> dict:
         # Los apuntes de versiones anteriores solo llevaban el ID o el archivo.
         vmid, name = (e["vmid"], e.get("name")) if "vmid" in e else machine_of(e.get("target", "")) or (None, None)
-        target, detail = str(e.get("target") or ""), str(e.get("detail") or "")
+        target, detail = tr(e.get("target")), str(e.get("detail") or "")
         if vmid is not None and (target == str(vmid) or target.startswith(f"{vmid}/")):
             target = ""
-        return {**e, "vmid": vmid, "name": name, "target": target, "fecha": date_text(e, seconds=True),
-                "quien": e.get("who", ""), "desde": e.get("ip") or "", "accion": str(e.get("action", "")).capitalize(),
-                "maquina": "" if vmid is None else f"{name or 'sin nombre'} {vmid}", "resultado": e.get("result", ""),
-                "detalle": readable(detail) if e.get("action") == "cambiar ajustes" else detail}
+        return {**e, "vmid": vmid, "name": name, "target": target, "fecha": tr(date_text(e, seconds=True)),
+                "quien": tr(e.get("who")), "desde": e.get("ip") or "", "accion": (lambda x: x[:1].upper() + x[1:])(tr(e.get("action"))),
+                "maquina": "" if vmid is None else f"{name or tr('sin nombre')} {vmid}", "resultado": e.get("result", ""),
+                "detalle": tr(readable(detail) if e.get("action") == "cambiar ajustes" else detail)}
 
     @app.get("/historial")
     def history(request: Request, session=Depends(user)):
@@ -403,10 +441,11 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
                 problem = str(e)
         ready = any(s["ok"] for s in stores) and all(c["ok"] for c in checks)
         step = 1 if not filled else 2 if not trusted else 3 if not ready else 4 if not p["storage"] else 5
-        user_id = p["token_id"].split("!")[0] or API_USER
+        api_user, api_token = tr(TOKEN_EXAMPLE).split("!")
+        user_id = p["token_id"].split("!")[0] or api_user
         return page(request, "conectar.html", session, step=step, almacen=name, offered=offered, problem=problem,
-                    checks=checks, stores=stores, commands=setup_commands(name or "ALMACENAMIENTO"), user_id=user_id,
-                    has_token=has_token, api_user=API_USER, api_token=API_TOKEN, tab="ajustes")
+                    checks=checks, stores=stores, commands=setup_commands(name, api_user, api_token, tr), user_id=user_id,
+                    has_token=has_token, api_user=api_user, api_token=api_token, tab="ajustes")
 
     def check_access() -> tuple[list[dict], list[dict]]:
         """Pregunta a Proxmox qué permisos tiene de verdad el token. Solo lee."""
@@ -613,7 +652,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
             token, chat = store.secrets["telegram_token"], store.settings["telegram"]["chat_id"]
             if not (token and chat):
                 raise NotAllowed("Guarda antes la clave del bot y el chat.")
-            error = send_telegram(token, chat, "Prueba del gestor de copias: los avisos funcionan.", service.notifier.api)
+            error = send_telegram(token, chat, tr("Prueba del gestor de copias: los avisos funcionan."), service.notifier.api)
             if error:
                 raise NotAllowed(error)
         return act(request, session, "/ajustes", "probar aviso", "Telegram", run, "Mensaje enviado. Mira tu Telegram.")
@@ -649,8 +688,8 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
             response = RedirectResponse("/entrar", 303)
         if store.settings["panel"]["port"] != old_port:
             on_restart()
-            return HTMLResponse("Guardado. El panel se está reiniciando en el puerto "
-                                f"{store.settings['panel']['port']}. Cámbialo también en tu nginx.")
+            return HTMLResponse(tr(f"Guardado. El panel se está reiniciando en el puerto {store.settings['panel']['port']}. "
+                                   "Cámbialo también en tu nginx."))
         return response
 
     return app
@@ -705,17 +744,18 @@ def readable(detail: str) -> str:
     return "; ".join(parts)
 
 
-def setup_commands(storage: str) -> str:
+def setup_commands(storage: str, api_user: str, api_token: str, tr) -> str:
     """Lo que hay que pegar en la consola de Proxmox para crear el usuario con los permisos justos."""
+    guests, store_, nodes = tr("CopiasMaquinas"), tr("CopiasAlmacen"), tr("CopiasNodos")
     return "\n".join([
-        'pveum role add CopiasMaquinas --privs "VM.Audit VM.Backup"',
-        'pveum role add CopiasAlmacen --privs "Datastore.Audit Datastore.AllocateSpace"',
-        'pveum role add CopiasNodos --privs "Sys.Audit"',
-        f'pveum user add {API_USER} --comment "Gestor de copias"',
-        f"pveum acl modify /vms --users {API_USER} --roles CopiasMaquinas",
-        f"pveum acl modify /storage/{storage} --users {API_USER} --roles CopiasAlmacen",
-        f"pveum acl modify /nodes --users {API_USER} --roles CopiasNodos",
-        f"pveum user token add {API_USER} {API_TOKEN} --privsep 0",
+        f'pveum role add {guests} --privs "VM.Audit VM.Backup"',
+        f'pveum role add {store_} --privs "Datastore.Audit Datastore.AllocateSpace"',
+        f'pveum role add {nodes} --privs "Sys.Audit"',
+        f'pveum user add {api_user} --comment "{tr("Gestor de copias")}"',
+        f"pveum acl modify /vms --users {api_user} --roles {guests}",
+        f"pveum acl modify /storage/{storage} --users {api_user} --roles {store_}",
+        f"pveum acl modify /nodes --users {api_user} --roles {nodes}",
+        f"pveum user token add {api_user} {api_token} --privsep 0",
     ])
 
 

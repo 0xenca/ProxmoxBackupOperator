@@ -38,7 +38,7 @@ table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-size: .82rem; font-weight: 600; color: var(--soft); padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 td { padding: 3px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .filters th { padding: 0 4px 6px; font-weight: 400; } .filters .link { font-size: .95em; }
-.filters input:not([type=checkbox]), .filters select { min-height: 26px; padding: 1px 6px; font-size: .95em; font-weight: 400; min-width: 48px; } .filters select { min-width: 62px; }
+.filters input:not([type=checkbox]), .filters select { min-height: 26px; padding: 1px 6px; font-size: .95em; font-weight: 400; min-width: 48px; } .filters select { min-width: 78px; }
 [hidden] { display: none !important; }
 tbody:last-child tr:last-child td { border-bottom: 0; }
 tbody tr:not(.more):hover { background: var(--alt); }
@@ -87,6 +87,8 @@ aside, aside > div { display: contents; } .cols .queue { order: -1; }
 .axis { display: flex; justify-content: space-between; font-size: .82rem; } .unit { display: none; }
 @media (max-width: 1500px) { .tables { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 1100px) { .charts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+header .lang { margin-left: 0; } .lang { display: flex; align-items: center; } .lang button.link, .lang a { padding: 3px 5px; color: var(--soft); text-decoration: none; } .lang [aria-pressed=true], .lang [aria-current] { color: var(--ink); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.login .lang { justify-content: center; gap: 10px; }
 .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
 /* Formularios */
@@ -129,6 +131,7 @@ fieldset { border: 0; padding: 0; margin: 0; width: 100%; } legend { font-weight
 textarea.code { width: 100%; font: .84rem/1.45 ui-monospace, monospace; padding: 8px; border-radius: 5px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); resize: vertical; white-space: pre; overflow-x: auto; }
 ol.how { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
 
+@media (max-width: 1400px) { .wide { display: none; } }
 @media (max-width: 1150px) { .opt { display: none; } }
 
 /* Móvil: cada fila pasa a ser un bloque de dos o tres líneas. */

@@ -1,38 +1,38 @@
 {% extends "base.html" %}
-{% block title %}Copias{% endblock %}
+{% block title %}{{ _('Copias') }}{% endblock %}
 {% block main %}
-<section class="head"><h1>Copias</h1>
-  <span><strong>{{ rows|length }}</strong> en «{{ settings.proxmox.storage or 'el almacenamiento' }}»</span>
-  <span><strong>{{ rows|map(attribute='size')|sum|size }}</strong> en total</span> <span class="badge warn" data-shown hidden></span></section>
-{% if deleting %}<p class="notice warn">Quedan {{ deleting }} copias autorizadas por borrar. Si alguna falla, se vuelve a intentar cada hora.</p>{% endif %}
+<section class="head"><h1>{{ _('Copias') }}</h1>
+  <span>{{ _('{n} en «{s}»', n=rows|length, s=settings.proxmox.storage or '…') }}</span>
+  <span><strong>{{ rows|map(attribute='size')|sum|size }}</strong> {{ _('en total') }}</span> <span class="badge warn" data-shown hidden></span></section>
+{% if deleting %}<p class="notice warn">{{ _('Quedan') }} {{ deleting }} {{ _('copias autorizadas por borrar. Si alguna falla, se vuelve a intentar cada hora.') }}</p>{% endif %}
 {% if pending %}
 <form method="post" action="/copias/autorizar" id="sobran" class="card warnbox">{{ csrf_field(csrf) }}
-  <p><strong>Copias antiguas que sobran: {{ pending|length }}.</strong> No las hizo esta app y pasan de las que has elegido conservar. No se borran sin tu permiso.
-  {% if pending|selectattr('acts')|list %}Marca en la tabla las que quieras borrar. No se pueden recuperar.</p><div><button class="danger">Borrar las marcadas</button></div>
-  {% else %}En simulación no se puede borrar ninguna.</p>{% endif %}
+  <p><strong>{{ _('Copias antiguas que sobran:') }} {{ pending|length }}.</strong> {{ _('No las hizo esta app y pasan de las que has elegido conservar. No se borran sin tu permiso.') }}
+  {% if pending|selectattr('acts')|list %}{{ _('Marca en la tabla las que quieras borrar. No se pueden recuperar.') }}</p><div><button class="danger">{{ _('Borrar las marcadas') }}</button></div>
+  {% else %}{{ _('En simulación no se puede borrar ninguna.') }}</p>{% endif %}
 </form>{% endif %}
 {% set asked = pending|map(attribute='volid')|list %}
 {% if rows %}
 <section class="table"><table data-filter="copias">
-<thead><tr><th data-f="text">ID</th><th data-f="text">Máquina</th><th data-f="text">Fecha</th><th>Tamaño</th><th data-f="list">Estado</th><th data-f="text">Hecha por</th><th class="opt" data-f="text">Archivo</th><th></th></tr></thead>
+<thead><tr><th data-f="text">{{ _('ID') }}</th><th data-f="text">{{ _('Máquina') }}</th><th data-f="text">{{ _('Fecha') }}</th><th>{{ _('Tamaño') }}</th><th data-f="list">{{ _('Estado') }}</th><th data-f="text">{{ _('Hecha por') }}</th><th class="opt wide" data-f="text">{{ _('Archivo') }}</th><th></th></tr></thead>
 {% for c in rows %}
 <tbody><tr>
   <td class="num muted">{{ c.vmid }}</td>
-  <td class="name">{{ c.name or 'Nombre desconocido' }}</td>
+  <td class="name">{{ c.name or _('Nombre desconocido') }}</td>
   <td class="date">{{ c.time|short }}</td>
   <td class="num">{{ c.size|size }}</td>
-  <td>{% if c.latest %}<span class="badge on">última</span>{% elif c.surplus and not c.protected %}<span class="badge warn">sobra</span>{% endif %}{% if c.protected %} <span class="badge good">protegida</span>{% endif %}</td>
-  <td class="muted{{ ' full' if c.name is none or not c.alive }}">{{ 'esta app' if c.ours else 'externa' }}{% if c.name is none %}. No se ha podido leer su nombre{% if c.problem %} ({{ c.problem }}){% endif %}, así que no se borrará sola. Se vuelve a intentar al pulsar «Actualizar» en Máquinas{% if c.notes %}. Su nota en Proxmox dice «{{ c.notes|truncate(80) }}»{% endif %}{% elif not c.alive %}. Ninguna máquina actual tiene este nombre e ID: solo se borra a mano{% endif %}</td>
-  <td class="file opt">{{ c.volid }}</td>
-  <td class="does">{% if c.acts and c.volid in asked %}<label class="check pick"><input type="checkbox" form="sobran" name="volid" value="{{ c.volid }}"> Marcar</label>{% endif %}
+  <td>{% if c.latest %}<span class="badge on">{{ _('última') }}</span>{% elif c.surplus and not c.protected %}<span class="badge warn">{{ _('sobra') }}</span>{% endif %}{% if c.protected %} <span class="badge good">{{ _('protegida') }}</span>{% endif %}</td>
+  <td class="muted{{ ' full' if c.name is none or not c.alive }}">{{ _('esta app') if c.ours else _('externa') }}{% if c.name is none %}{{ _('. No se ha podido leer su nombre') }}{% if c.problem %} ({{ c.problem|t }}){% endif %}{{ _(', así que no se borrará sola. Se vuelve a intentar al pulsar «Actualizar» en Máquinas') }}{% if c.notes %}{{ _('. Su nota en Proxmox dice «{n}»', n=c.notes|truncate(80)) }}{% endif %}{% elif not c.alive %}{{ _('. Ninguna máquina actual tiene este nombre e ID: solo se borra a mano') }}{% endif %}</td>
+  <td class="file opt wide">{{ c.volid }}</td>
+  <td class="does">{% if c.acts and c.volid in asked %}<label class="check pick"><input type="checkbox" form="sobran" name="volid" value="{{ c.volid }}"> {{ _('Marcar') }}</label>{% endif %}
     <form method="post" action="/copias/proteger">{{ csrf_field(csrf) }}<input type="hidden" name="volid" value="{{ c.volid }}"><input type="hidden" name="protected" value="{{ 0 if c.protected else 1 }}">
-      <button class="link"{{ ' disabled' if not c.acts }}>{{ 'Desproteger' if c.protected else 'Proteger' }}</button></form>
-    {% if c.acts and not c.protected %}<details class="pop"><summary>Borrar</summary>
+      <button class="link"{{ ' disabled' if not c.acts }}>{{ _('Desproteger') if c.protected else _('Proteger') }}</button></form>
+    {% if c.acts and not c.protected %}<details class="pop"><summary>{{ _('Borrar') }}</summary>
       <form method="post" action="/copias/borrar" class="stack">{{ csrf_field(csrf) }}<input type="hidden" name="volid" value="{{ c.volid }}">
-        <p>{% if c.latest %}<strong>Es la última copia de esta máquina.</strong> {% endif %}No se puede recuperar.</p>
-        <button class="danger">Sí, borrar</button></form></details>{% endif %}</td>
+        <p>{% if c.latest %}<strong>{{ _('Es la última copia de esta máquina.') }}</strong> {% endif %}{{ _('No se puede recuperar.') }}</p>
+        <button class="danger">{{ _('Sí, borrar') }}</button></form></details>{% endif %}</td>
 </tr></tbody>
 {% endfor %}
 </table></section>
-{% else %}<p class="muted">No hay copias.</p>{% endif %}
+{% else %}<p class="muted">{{ _('No hay copias.') }}</p>{% endif %}
 {% endblock %}

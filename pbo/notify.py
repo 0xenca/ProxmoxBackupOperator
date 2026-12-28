@@ -6,6 +6,8 @@ import threading
 
 import httpx
 
+from .i18n import translate
+
 # httpx anota las direcciones a las que llama, y la de Telegram lleva la clave dentro.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
@@ -40,6 +42,7 @@ class Notifier:
         with self.store.lock:
             if not self.store.settings["telegram"]["enabled"]:
                 return
+            text = translate(text, self.store.settings["language"])
         try:
             self.pending.put_nowait(text)
         except queue.Full:

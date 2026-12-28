@@ -1,3 +1,3 @@
 """Proxmox Backup Operator: decide cuándo copiar cada máquina y se lo pide a Proxmox."""
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"

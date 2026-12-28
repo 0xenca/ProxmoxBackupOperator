@@ -1,13 +1,13 @@
 {% extends "base.html" %}
-{% block title %}Analíticas{% endblock %}
-{% macro date(d) %}{{ d[8:10] }}/{{ d[5:7] }}{% endmacro %}
+{% block title %}{{ _('Analíticas') }}{% endblock %}
+{% macro date(d) %}{{ d[8:10] ~ "/" ~ d[5:7] if lang() == "es" else d[5:] }}{% endmacro %}
 {% macro chart(title, note, key, show) %}
 {% set top = days|map(attribute=key)|map('default', 0, true)|max %}
-<figure class="card chart"><figcaption><h2>{{ title }}</h2><span class="muted" data-tip="{{ 'máximo ' ~ show(top) if top else 'sin datos todavía' }}">{{ 'máximo ' ~ show(top) if top else 'sin datos todavía' }}</span></figcaption>
-<svg viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label="{{ title }}, por día. Los valores están en la tabla «Por día».">
-{% for d in days %}{% set v = d[key] or 0 %}{% set h = [v / top * 100, 1.5]|max if v else 0 %}<g data-value="{{ date(d.day) }}: {{ show(v) if d[key] is not none else 'sin datos' }}"><rect class="hit" x="{{ loop.index0 * 10 }}" y="0" width="10" height="100"/>{% if v %}<rect class="bar" x="{{ loop.index0 * 10 + 1 }}" y="{{ '%.2f'|format(100 - h) }}" width="8" height="{{ '%.2f'|format(h) }}"/>{% endif %}</g>
+<figure class="card chart"><figcaption><h2>{{ title }}</h2><span class="muted" data-tip="{{ (_('máximo') ~ ' ') ~ show(top) if top else _('sin datos todavía') }}">{{ (_('máximo') ~ ' ') ~ show(top) if top else _('sin datos todavía') }}</span></figcaption>
+<svg viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label="{{ title }}. {{ _('Los valores están en la tabla «Por día».') }}">
+{% for d in days %}{% set v = d[key] or 0 %}{% set h = [v / top * 100, 1.5]|max if v else 0 %}<g data-value="{{ date(d.day) }}: {{ show(v) if d[key] is not none else _('sin datos') }}"><rect class="hit" x="{{ loop.index0 * 10 }}" y="0" width="10" height="100"/>{% if v %}<rect class="bar" x="{{ loop.index0 * 10 + 1 }}" y="{{ '%.2f'|format(100 - h) }}" width="8" height="{{ '%.2f'|format(h) }}"/>{% endif %}</g>
 {% endfor %}</svg>
-<div class="axis muted"><span>{{ date(days[0].day) }}</span><span>{{ date(days[15].day) }}</span><span>hoy</span></div>
+<div class="axis muted"><span>{{ date(days[0].day) }}</span><span>{{ date(days[15].day) }}</span><span>{{ _('hoy') }}</span></div>
 <p class="muted">{{ note }}</p></figure>
 {% endmacro %}
 {% macro bytes(v) %}{{ v|size }}{% endmacro %}
@@ -15,29 +15,29 @@
 {% macro fails(v) %}{{ v }}{% endmacro %}
 {% macro speed(v) %}{{ '%.0f MB/s'|format(v / 1e6) if v else '' }}{% endmacro %}
 {% block main %}
-<section class="head"><h1>Analíticas</h1><span class="muted">Últimos {{ log_days }} días. Solo cuentan las copias hechas por la app, salvo en «Espacio ocupado».</span></section>
+<section class="head"><h1>{{ _('Analíticas') }}</h1><span class="muted">{{ _('Últimos') }} {{ log_days }} {{ _('días. Solo cuentan las copias hechas por la app, salvo en «Espacio ocupado».') }}</span></section>
 <dl class="figures">
-  <div><dt>Copiado</dt><dd>{{ total.size|size }}</dd></div>
-  <div><dt>Copias hechas</dt><dd>{{ total.done }}</dd></div>
-  <div><dt>Intentos fallidos</dt><dd>{{ total.failed }}</dd></div>
-  <div><dt>Duración media</dt><dd>{{ total.mean|duration if total.mean is not none else '—' }}</dd></div>
-  <div><dt>Velocidad media</dt><dd>{{ speed(total.speed) or '—' }}</dd></div>
-  <div><dt>Ocupado ahora</dt><dd>{{ days[-1].space|size if days[-1].space is not none else '—' }}</dd></div>
+  <div><dt>{{ _('Copiado') }}</dt><dd>{{ total.size|size }}</dd></div>
+  <div><dt>{{ _('Copias hechas') }}</dt><dd>{{ total.done }}</dd></div>
+  <div><dt>{{ _('Intentos fallidos') }}</dt><dd>{{ total.failed }}</dd></div>
+  <div><dt>{{ _('Duración media') }}</dt><dd>{{ total.mean|duration if total.mean is not none else '—' }}</dd></div>
+  <div><dt>{{ _('Velocidad media') }}</dt><dd>{{ speed(total.speed) or '—' }}</dd></div>
+  <div><dt>{{ _('Ocupado ahora') }}</dt><dd>{{ days[-1].space|size if days[-1].space is not none else '—' }}</dd></div>
 </dl>
 <div class="charts">
-{{ chart('Copiado cada día', 'Tamaño de las copias nuevas.', 'size', bytes) }}
-{{ chart('Espacio ocupado', 'Todas las copias del almacenamiento, también las externas.' ~ (' Se apunta desde el ' ~ date(since) ~ '.' if since else ''), 'space', bytes) }}
-{{ chart('Tiempo copiando', 'Suma de lo que tardaron las copias de cada día.', 'seconds', time) }}
-{{ chart('Intentos fallidos', 'Cada reintento que falla cuenta.', 'failed', fails) }}
+{{ chart(_('Copiado cada día'), _('Tamaño de las copias nuevas.'), 'size', bytes) }}
+{{ chart(_('Espacio ocupado'), _('Todas las copias del almacenamiento, también las externas.') ~ ((' ' ~ _('Se apunta desde el') ~ ' ') ~ date(since) ~ '.' if since else ''), 'space', bytes) }}
+{{ chart(_('Tiempo copiando'), _('Suma de lo que tardaron las copias de cada día.'), 'seconds', time) }}
+{{ chart(_('Intentos fallidos'), _('Cada reintento que falla cuenta.'), 'failed', fails) }}
 </div>
 <div class="tables">
-<section class="table"><h2>Por máquina</h2>{% if machines %}<table data-filter="analiticas">
-<thead><tr><th data-f="text">ID</th><th data-f="text">Máquina</th><th>Copias</th><th>Fallos</th><th>Última</th><th title="De la primera a la última copia de estos {{ log_days }} días">Cambio de tamaño</th><th>Total copiado</th><th class="opt">Duración media</th><th class="opt">Velocidad</th><th></th></tr></thead>
-{% for m in machines %}<tbody><tr><td class="num muted">{{ m.vmid }}</td><td class="name">{{ m.name }}</td><td class="num"><span class="unit">copias </span>{{ m.done }}</td><td class="num">{% if m.failed %}<span class="badge warn">{{ m.failed }}<span class="unit"> fallos</span></span>{% else %}<span class="muted">0<span class="unit"> fallos</span></span>{% endif %}</td><td class="num">{{ m.last|size if m.last }}</td><td class="num">{{ '%+.1f %%'|format(m.change) if m.change is not none }}</td><td class="num"><span class="unit">total </span>{{ m.size|size }}</td><td class="num opt">{{ m.mean|duration if m.mean is not none }}</td><td class="num opt">{{ speed(m.speed) }}</td><td></td></tr></tbody>
-{% endfor %}</table>{% else %}<p class="muted">La app aún no ha hecho ninguna copia en estos días.</p>{% endif %}</section>
-<section class="table"><h2>Por día</h2><table data-filter="dias">
-<thead><tr><th data-f="text">Día</th><th>Copias</th><th>Fallos</th><th>Copiado</th><th>Tiempo</th><th>Ocupado</th><th></th></tr></thead>
-{% for d in days|reverse if d.done or d.failed or d.space is not none %}<tbody><tr><td class="date">{{ date(d.day) }}/{{ d.day[2:4] }}</td><td class="num"><span class="unit">copias </span>{{ d.done }}</td><td class="num">{% if d.failed %}<span class="badge warn">{{ d.failed }}<span class="unit"> fallos</span></span>{% else %}<span class="muted">0<span class="unit"> fallos</span></span>{% endif %}</td><td class="num">{{ d.size|size if d.size }}</td><td class="num">{{ d.seconds|duration if d.done }}</td><td class="num">{% if d.space is not none %}<span class="unit">ocupado </span>{{ d.space|size }}{% endif %}</td><td></td></tr></tbody>
+<section class="table"><h2>{{ _('Por máquina') }}</h2>{% if machines %}<table data-filter="analiticas">
+<thead><tr><th data-f="text">{{ _('ID') }}</th><th data-f="text">{{ _('Máquina') }}</th><th>{{ _('Copias') }}</th><th>{{ _('Fallos') }}</th><th>{{ _('Última') }}</th><th title="{{ _('De la primera a la última copia de estos') }} {{ log_days }} {{ _('días.') }}">{{ _('Cambio de tamaño') }}</th><th>{{ _('Total copiado') }}</th><th class="opt">{{ _('Duración media') }}</th><th class="opt">{{ _('Velocidad') }}</th><th></th></tr></thead>
+{% for m in machines %}<tbody><tr><td class="num muted">{{ m.vmid }}</td><td class="name">{{ m.name }}</td><td class="num"><span class="unit">{{ _('copias') }} </span>{{ m.done }}</td><td class="num">{% if m.failed %}<span class="badge warn">{{ m.failed }}<span class="unit"> {{ _('fallos') }}</span></span>{% else %}<span class="muted">0<span class="unit"> {{ _('fallos') }}</span></span>{% endif %}</td><td class="num">{{ m.last|size if m.last }}</td><td class="num">{{ '%+.1f %%'|format(m.change) if m.change is not none }}</td><td class="num"><span class="unit">{{ _('total') }} </span>{{ m.size|size }}</td><td class="num opt">{{ m.mean|duration if m.mean is not none }}</td><td class="num opt">{{ speed(m.speed) }}</td><td></td></tr></tbody>
+{% endfor %}</table>{% else %}<p class="muted">{{ _('La app aún no ha hecho ninguna copia en estos días.') }}</p>{% endif %}</section>
+<section class="table"><h2>{{ _('Por día') }}</h2><table data-filter="dias">
+<thead><tr><th data-f="text">{{ _('Día') }}</th><th>{{ _('Copias') }}</th><th>{{ _('Fallos') }}</th><th>{{ _('Copiado') }}</th><th>{{ _('Tiempo') }}</th><th>{{ _('Ocupado') }}</th><th></th></tr></thead>
+{% for d in days|reverse if d.done or d.failed or d.space is not none %}<tbody><tr><td class="date">{{ date(d.day) ~ "/" ~ d.day[2:4] if lang() == "es" else d.day }}</td><td class="num"><span class="unit">{{ _('copias') }} </span>{{ d.done }}</td><td class="num">{% if d.failed %}<span class="badge warn">{{ d.failed }}<span class="unit"> {{ _('fallos') }}</span></span>{% else %}<span class="muted">0<span class="unit"> {{ _('fallos') }}</span></span>{% endif %}</td><td class="num">{{ d.size|size if d.size }}</td><td class="num">{{ d.seconds|duration if d.done }}</td><td class="num">{% if d.space is not none %}<span class="unit">{{ _('ocupado') }} </span>{{ d.space|size }}{% endif %}</td><td></td></tr></tbody>
 {% endfor %}</table></section>
 </div>
 {% endblock %}

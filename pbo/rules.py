@@ -1,4 +1,4 @@
-"""Las reglas de Andre, sin red ni disco: cuándo copiar y qué borrar."""
+"""Las reglas, sin red ni disco: cuándo copiar y qué borrar."""
 
 import hashlib
 import re

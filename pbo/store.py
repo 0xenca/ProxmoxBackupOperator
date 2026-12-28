@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+from .i18n import LANGUAGES
+
 LOG_DAYS = 30  # lo que se guardan el historial y la auditoría
 
 
@@ -153,6 +155,7 @@ class JsonLog:
 
 
 DEFAULT_SETTINGS = {
+    "language": "es",  # las instalaciones de antes de haber idiomas están en español; las nuevas empiezan en inglés
     "mode": "simulacion",  # simulacion | prueba | real
     "test_machines": [],  # claves "ID/nombre" que actúan de verdad en modo prueba
     "keep_previous": 0,  # copias anteriores que se guardan de cada máquina, además de la última
@@ -189,7 +192,12 @@ class Store:
         self._settings = JsonFile(self.folder / "ajustes.json", DEFAULT_SETTINGS, required=True)
         self._secrets = JsonFile(self.folder / "claves.json", DEFAULT_SECRETS, required=True)
         self._state = JsonFile(self.folder / "estado.json", DEFAULT_STATE)
+        new = not any(self.folder.glob("ajustes.json*"))
         self.settings = self._settings.load()
+        if new:
+            self.settings["language"] = "en"
+        elif self.settings["language"] not in LANGUAGES:
+            self.settings["language"] = "es"
         self.secrets = self._secrets.load()
         self.state = self._state.load()
         self.history = JsonLog(self.folder, "historial")

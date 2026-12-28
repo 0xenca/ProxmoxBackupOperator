@@ -35,7 +35,7 @@ def fingerprint(pem: str) -> str:
 def _tls_context(cert_pem: str) -> ssl.SSLContext:
     ctx = ssl.create_default_context()
     if cert_pem:
-        # Solo vale exactamente el certificado que Andre ha dado por bueno.
+        # Solo vale exactamente el certificado que el usuario ha dado por bueno.
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_REQUIRED

@@ -1,8 +1,10 @@
 # Guía del gestor de copias
 
+[English version](GUIDE.md)
+
 La app decide cuándo copiar cada máquina y le pide a Proxmox que lance su backup en el almacenamiento que elijas. **No copia ni mueve archivos, ni se conecta a ese almacenamiento:** solo habla con Proxmox. Al instalarla queda en **modo simulación**: enseña lo que haría, pero no copia ni borra nada.
 
-> Hasta ahora solo se ha probado con un Proxmox de mentira. Empieza en simulación y sigue después con una sola máquina.
+> Las pruebas automáticas usan un Proxmox simulado. Empieza en simulación y sigue después con una sola máquina.
 
 > **Más fácil desde el panel:** instala primero la app (paso 2), entra y abre el **asistente** (Ajustes, Conexión con Proxmox). Te da las órdenes ya rellenas para copiar, te guía hasta conectar y comprueba los permisos. En ese caso puedes saltarte el paso 1 y la parte de conexión del paso 3.
 
@@ -43,6 +45,8 @@ bash /root/install.sh
 ```
 
 Te preguntará el puerto, el usuario, la zona horaria, la IP de tu nginx y la contraseña del panel. Al terminar te enseña la dirección para entrar.
+
+El instalador usa el idioma del sistema, o inglés si no es español ni inglés. Para elegirlo tú, añade `--language es` o `--language en`. El idioma de la app se cambia cuando quieras en la cabecera del panel, y vale también para el historial, la auditoría y los avisos.
 
 Si sale `invalid option nameset: pipefail`, el archivo ha pasado por Windows y tiene otros saltos de línea. Desde la versión 0.2.2 se corrige solo. Con una anterior, arréglalo así y vuelve a ejecutarlo:
 

@@ -420,7 +420,7 @@ def test_simulation_never_writes(w):
     assert w.review() == {100: "copiar"}
     assert w.work() == 0
     with pytest.raises(NotAllowed):
-        w.service.copy_now(100, "andre")
+        w.service.copy_now(100, "admin")
     with pytest.raises(NotAllowed):
         w.service.protect(old[0], True)
     with pytest.raises(NotAllowed):
@@ -587,7 +587,7 @@ def test_a_protected_copy_does_not_replace_the_normal_one(w):
     normal = w.of(100)[0]
     w.clock.advance(DAY)
     w.service.refresh()
-    w.service.copy_now(100, "andre", protected=True)
+    w.service.copy_now(100, "admin", protected=True)
     w.work()
     assert normal in w.of(100) and len(w.of(100)) == 2 and w.service.surplus() == []
 
