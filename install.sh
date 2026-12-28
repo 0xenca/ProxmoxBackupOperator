@@ -5,6 +5,9 @@
 #   bash install.sh --uninstall   removes it; asks before deleting your data
 #   bash install.sh --help        every option
 #
+# Copyright (c) 2026 0xenca. Free to use; modification and redistribution are not permitted.
+# License: https://github.com/0xenca/ProxmoxBackupOperator/blob/main/LICENSE
+#
 # Instala Python si falta y deja el resto a instalar.py. La app va dentro de este mismo
 # archivo (lo prepara construir.py); si no la lleva, usa la carpeta donde está.
 #

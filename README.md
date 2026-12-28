@@ -112,7 +112,7 @@ The [guide](docs/GUIDE.md) covers going from simulation to live, nginx, restorin
 
 The project is young. Its automated tests run against a simulated Proxmox server that covers failures, lost connections and restarts halfway through a backup. They do not replace testing in your own setup: start in simulation, try one machine, and **restore a backup before you rely on it**.
 
-## Development
+## Inside the code
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
@@ -132,6 +132,10 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 | `pbo/i18n.py`, `pbo/idiomas/` | Translations. The source text is in Spanish |
 | `install.sh`, `instalar.py` | Installer |
 | `construir.py` | Builds `dist/install.sh`, the installer and the app in a single file |
+
+## License
+
+Free to use, at home or at work. The source is here for you to read and audit, but it is **not open source**: you may not modify or redistribute it. Changes are made in this official repository, and bug reports and suggestions are welcome in [Issues](https://github.com/0xenca/ProxmoxBackupOperator/issues). To share it, link here. See the [license](LICENSE) for the full terms.
 
 ---
 
