@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="{{ lang() }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ _('Entrar · Gestor de copias') }}</title>
+<link rel="stylesheet" href="/static/estilo.css?v={{ version }}">
+<link rel="icon" href="/static/icono.svg">
+</head>
+<body>
+<main class="login">
+  <h1>{{ _('Gestor de copias') }}</h1>
+  {% if error %}<p class="notice bad" role="alert">{{ error|t }}</p>{% endif %}
+  <form method="post" action="/entrar{{ '?idioma=' ~ chosen if chosen }}" class="card stack">
+    <label>{{ _('Usuario') }} <input name="username" autocomplete="username" autocapitalize="none" required autofocus></label>
+    <label>{{ _('Contraseña') }} <input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary" data-busy="{{ _('Entrando…') }}">{{ _('Entrar') }}</button>
+  </form>
+  <p class="lang">{% for id, label in languages.items() %}<a href="/entrar?idioma={{ id }}" lang="{{ id }}"{% if lang() == id %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</p>
+</main>
+</body>
+</html>

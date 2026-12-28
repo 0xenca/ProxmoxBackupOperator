@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block title %}{{ _('Conectar con Proxmox') }}{% endblock %}
+{% macro state(n) %}{{ 'done' if step > n else 'now' if step == n else 'later' }}{% endmacro %}
+{% macro head(n, title) %}<div class="title"><span class="step-n" aria-hidden="true">{{ '✓' if step > n else n }}</span><h2>{{ title }}</h2></div>{% endmacro %}
+{% macro code(id, text, rows) %}<textarea class="code" id="{{ id }}" rows="{{ rows }}" readonly spellcheck="false" aria-label="{{ _('Órdenes para Proxmox') }}">{{ text }}</textarea><div><button type="button" data-copy="{{ id }}">{{ _('Copiar') }}</button></div>{% endmacro %}
+{% block main %}
+<section class="head"><h1>{{ _('Conectar con Proxmox') }}</h1><span class="muted">{{ _('Crea un usuario solo para esta app, con los permisos justos, y dalo de alta aquí.') }}</span></section>
+
+<ol class="steps">
+<li class="card step {{ state(1) }}">
+  {{ head(1, _('Crear el usuario y darlo de alta')) }}
+  {% if step > 1 %}<p>{{ _('Dado de alta:') }} <strong>{{ settings.proxmox.token_id }}</strong> {{ _('en') }} {{ settings.proxmox.host }}:{{ settings.proxmox.port }}.</p>{% endif %}
+  <details{{ ' open' if step == 1 }}><summary>{{ _('Instrucciones') if step == 1 else _('Ver las instrucciones o cambiar los datos') }}</summary>
+  <div class="stack">
+    <h3>{{ _('a) ¿Dónde quieres las copias?') }}</h3>
+    <form method="get" action="/conectar" class="stack">
+      <label>{{ _('Nombre del almacenamiento en Proxmox') }} <input name="almacen" value="{{ almacen }}" placeholder="local" autocapitalize="none" required pattern="[A-Za-z][A-Za-z0-9._\-]*"><small>{{ _('Tal como sale en Proxmox: Centro de datos, Almacenamiento.') }}</small></label>
+      <button>{{ _('Preparar las órdenes') }}</button>
+    </form>
+    {% if almacen %}
+    <h3>{{ _('b) Pega esto en Proxmox') }}</h3>
+    <p>{{ _('En la web de Proxmox, elige tu servidor en la lista de la izquierda y abre') }} <strong>Shell</strong>{{ _('. Hazlo como root.') }}</p>
+    {{ code('ordenes', commands, 8) }}
+    <p class="muted">{{ _('Si una línea dice que algo ya existe, no pasa nada: sigue con las demás. Este usuario no puede encender, apagar ni configurar máquinas.') }}</p>
+    <details><summary>{{ _('Prefiero hacerlo con el ratón en la web de Proxmox') }}</summary>
+    <ol class="how">
+      <li>{{ _('Abre') }} <strong>{{ _('Centro de datos, Permisos') }}</strong>.</li>
+      <li>{{ _('En') }} <strong>Roles</strong>{{ _(', crea tres:') }} <em>{{ _('CopiasMaquinas') }}</em> {{ _('con VM.Audit y VM.Backup;') }} <em>{{ _('CopiasAlmacen') }}</em> {{ _('con Datastore.Audit y Datastore.AllocateSpace;') }} <em>{{ _('CopiasNodos') }}</em> {{ _('con Sys.Audit.') }}</li>
+      <li>{{ _('En') }} <strong>{{ _('Usuarios') }}</strong>{{ _(', añade') }} <em>{{ api_user.split('@')[0] }}</em> {{ _('con el dominio «Proxmox VE authentication server» (pve). La contraseña que pongas no la usa la app.') }}</li>
+      <li>{{ _('En') }} <strong>{{ _('Permisos') }}</strong>{{ _(', añade tres permisos de usuario para') }} {{ api_user }}{{ _(': ruta /vms con CopiasMaquinas, ruta /storage/') }}{{ almacen }} {{ _('con CopiasAlmacen y ruta /nodes con CopiasNodos.') }}</li>
+      <li>{{ _('En') }} <strong>{{ _('Tokens de API') }}</strong>{{ _(', añade uno para') }} {{ api_user }} {{ _('con el ID') }} <em>{{ api_token }}</em> y <strong>{{ _('desmarca') }}</strong> {{ _('«Separación de privilegios».') }}</li>
+    </ol></details>
+    <h3>{{ _('c) Copia aquí la clave') }}</h3>
+    <p>{{ _('La última orden enseña una tabla. La clave es lo que pone en') }} <strong>value</strong>{{ _(', y Proxmox solo la enseña una vez.') }}</p>
+    <form method="post" action="/ajustes/proxmox?desde=asistente" class="stack">{{ csrf_field(csrf) }}
+      <div class="pair"><label>{{ _('Dirección de tu Proxmox') }} <input name="host" value="{{ settings.proxmox.host }}" placeholder="192.168.1.10" autocapitalize="none" required><small>{{ _('La IP o el nombre, sin https:// ni puerto.') }}</small></label>
+      <label>{{ _('Puerto') }} <input name="port" inputmode="numeric" value="{{ settings.proxmox.port }}" required></label></div>
+      <div class="pair"><label>{{ _('Identificador del token') }} <input name="token_id" value="{{ settings.proxmox.token_id or api_user ~ '!' ~ api_token }}" autocapitalize="none" required></label>
+      <label>{{ _('Clave (value)') }} <input name="token" type="password" autocomplete="off"{{ ' required' if not has_token }}>{% if has_token %}<small>{{ _('Ya hay una guardada. Déjalo vacío para no cambiarla.') }}</small>{% endif %}</label></div>
+      <input type="hidden" name="tls" value="{{ settings.proxmox.tls }}">
+      <button class="primary" data-busy="{{ _('Conectando…') }}">{{ _('Dar de alta') }}</button>
+    </form>
+    <details><summary>{{ _('He perdido la clave') }}</summary><p>{{ _('No se puede recuperar. Borra el token y crea otro con estas órdenes:') }}</p>
+    {{ code('otra', 'pveum user token delete ' ~ api_user ~ ' ' ~ api_token ~ '\npveum user token add ' ~ api_user ~ ' ' ~ api_token ~ ' --privsep 0', 2) }}</details>
+    {% endif %}
+  </div></details>
+</li>
+
+<li class="card step {{ state(2) }}">
+  {{ head(2, _('Confirmar que es tu servidor')) }}
+  {% if step == 2 %}
+    {% if problem %}<p class="notice bad">{{ problem|t }}{{ _('. Revisa la dirección y que este contenedor pueda llegar al puerto') }} {{ settings.proxmox.port }} {{ _('de Proxmox.') }}</p><p><a href="/conectar">{{ _('Volver a intentarlo') }}</a></p>
+    {% else %}<p>{{ _('Tu servidor presenta esta huella:') }}</p><p class="file">{{ offered }}</p>
+    <p>{{ _('En Proxmox, elige tu servidor,') }} <strong>{{ _('Certificados') }}</strong>{{ _(', y abre el que se está usando. Compara la huella (Fingerprint).') }}</p>
+    <form method="post" action="/ajustes/huella?desde=asistente">{{ csrf_field(csrf) }}<input type="hidden" name="fingerprint" value="{{ offered }}"><button class="primary" data-busy="{{ _('Comprobando…') }}">{{ _('Es la misma, continuar') }}</button></form>
+    <p class="muted">{{ _('Si no coincide, no sigas: puede que la dirección sea de otro equipo.') }}</p>{% endif %}
+  {% elif step > 2 %}<p>{{ _('Servidor confirmado.') }}</p>
+  {% else %}<p class="muted">{{ _('Se compara una huella para no mandar la clave a otro equipo.') }}</p>{% endif %}
+</li>
+
+<li class="card step {{ state(3) }}">
+  {{ head(3, _('Comprobar los permisos')) }}
+  {% if step >= 3 %}
+    {% if problem %}<p class="notice bad">{{ problem|t }}.</p>{% else %}
+    <ul class="checks">
+      {% for c in checks %}<li><span class="badge {{ 'good' if c.ok else 'bad' }}">{{ _('bien') if c.ok else _('falta') }}</span> {{ c.label|t }}{% if not c.ok %}: {{ c.missing|join(', ') }}
+        {{ code('arreglo' ~ loop.index, 'pveum acl modify ' ~ c.path ~ ' --users ' ~ user_id ~ ' --roles ' ~ _(c.role), 2) }}{% endif %}</li>{% endfor %}
+      {% for s in stores %}<li><span class="badge {{ 'good' if s.ok else 'bad' }}">{{ _('bien') if s.ok else _('falta') }}</span> {{ _('Guardar copias en «{s}»', s=s.storage) }}{% if not s.ok %}: {{ s.missing|join(', ') }}
+        {{ code('almacen' ~ loop.index, 'pveum acl modify /storage/' ~ s.storage ~ ' --users ' ~ user_id ~ ' --roles ' ~ _('CopiasAlmacen'), 2) }}{% endif %}</li>
+      {% else %}<li>{% if checks|rejectattr('ok')|list %}<span class="badge">{{ _('pendiente') }}</span> {{ _('Arregla antes lo de arriba y se comprobará el almacenamiento.') }}{% else %}<span class="badge bad">{{ _('falta') }}</span> {{ _('No se ve ningún almacenamiento que admita copias. Revisa que el nombre del paso 1 sea exacto y que en Proxmox tenga marcado el contenido de copias (Backup).') }}{% endif %}</li>{% endfor %}
+    </ul>{% endif %}
+    <form method="get" action="/conectar"><button data-busy="{{ _('Comprobando…') }}">{{ _('Comprobar otra vez') }}</button></form>
+  {% else %}<p class="muted">{{ _('La app le pregunta a Proxmox qué puede hacer este usuario. Solo lee.') }}</p>{% endif %}
+</li>
+
+<li class="card step {{ state(4) }}">
+  {{ head(4, _('Elegir el almacenamiento')) }}
+  {% if step >= 4 %}
+    {% if step > 4 %}<p>{{ _('Las copias se guardan en') }} <strong>{{ settings.proxmox.storage }}</strong>.</p>{% endif %}
+    <form method="post" action="/ajustes/almacenamiento?desde=asistente" class="stack">{{ csrf_field(csrf) }}
+      <label>{{ _('Guardar las copias en') }} <select name="storage" required>{% for s in stores if s.ok %}<option value="{{ s.storage }}"{{ ' selected' if s.storage == (settings.proxmox.storage or almacen) }}>{{ s.storage }} ({{ s.type }}{{ '' if s.active else _(', no conectado') }})</option>{% endfor %}</select></label>
+      <button class="{{ 'primary' if step == 4 }}" data-busy="{{ _('Leyendo tus máquinas…') }}">{{ _('Guardar y terminar') if step == 4 else _('Cambiar') }}</button></form>
+  {% else %}<p class="muted">{{ _('Saldrán los que tengas dados de alta en Proxmox y admitan copias.') }}</p>{% endif %}
+</li>
+</ol>
+
+{% if step == 5 %}<section class="card warnbox"><h2>{{ _('Conectado') }}</h2>
+<p>{{ _('La app sigue en modo simulación: verás qué haría con cada máquina, sin copiar ni borrar nada.') if settings.mode == 'simulacion' else _('La conexión y los permisos están bien.') }}</p>
+<form method="post" action="/actualizar">{{ csrf_field(csrf) }}<button class="primary" data-busy="{{ _('Leyendo tus máquinas…') }}">{{ _('Ver mis máquinas') }}</button></form></section>{% endif %}
+{% endblock %}

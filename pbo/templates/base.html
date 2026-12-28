@@ -1,0 +1,37 @@
+{% from "_macros.html" import csrf_field, badge, pager, event_name, search, search_head, read_at %}
+<!DOCTYPE html>
+<html lang="{{ lang() }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ _('Copias') }}{% endblock %} {{ _('· Gestor de copias') }}</title>
+<link rel="stylesheet" href="/static/estilo.css?v={{ version }}">
+<link rel="icon" href="/static/icono.svg">
+<script src="/static/panel.js?v={{ version }}" defer></script>
+</head>
+<body>
+<header>
+  <strong>{{ _('Gestor de copias') }}</strong>
+  <nav>
+    {% for id, url, label in [('maquinas','/',_('Máquinas')),('copias','/copias',_('Copias')),('historial','/historial',_('Historial')),('auditoria','/auditoria',_('Auditoría')),('analiticas','/analiticas',_('Analíticas')),('ajustes','/ajustes',_('Ajustes'))] %}
+    <a href="{{ url }}"{% if tab == id %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  <form method="post" action="/salir">{{ csrf_field(csrf) }}
+    {% if settings.mode == 'simulacion' %}<span class="mode">{{ _('Simulación') }}<span class="word">{{ _(': no copia ni borra nada') }}</span></span>
+    {% elif settings.mode == 'prueba' %}<span class="mode">{{ _('Prueba') }}<span class="word">{{ _(': solo actúa en') }} {{ settings.test_machines|join(", ") or "ninguna máquina" }}</span></span>
+    {% else %}<span class="mode real">{{ _('Modo real') }}</span>{% endif %}
+    <button class="link">{{ _('Salir') }}</button></form>
+  <form method="post" action="/idioma" class="lang" aria-label="{{ _('Idioma') }}">{{ csrf_field(csrf) }}<input type="hidden" name="back" value="{{ request.url.path }}">
+    {% for id, label in languages.items() %}<button class="link" name="language" value="{{ id }}" title="{{ label }}" lang="{{ id }}" aria-pressed="{{ 'true' if lang() == id else 'false' }}">{{ id|upper }}</button>{% endfor %}</form>
+</header>
+<main data-zone="{{ zone }}" data-offset="{{ zone_offset }}" data-time="{{ settings.schedule.time }}">
+  {% if ok %}<p class="notice good" role="status">{{ ok|t }}</p>{% endif %}
+  {% if error %}<p class="notice bad" role="alert">{{ error|t }}</p>{% endif %}
+  {% if not configured and request.url.path != "/conectar" %}<p class="notice warn">{{ _('Falta conectar con Proxmox.') }} <a href="/conectar">{{ _('Abrir el asistente') }}</a>{{ _(', que te guía paso a paso.') }}</p>
+  {% elif configured and connection.ok == false %}<p class="notice bad"><strong>{{ _('Sin conexión desde el') }} {{ connection.since|when }}.</strong> {{ connection.error|t }}{{ _('. Los datos de abajo pueden ser antiguos y no se copiará nada hasta que vuelva.') }}</p>{% endif %}
+  {% block main %}{% endblock %}
+</main>
+<footer>{{ _('Versión') }} {{ version }}</footer>
+</body>
+</html>

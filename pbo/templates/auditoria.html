@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ _('Auditoría') }}{% endblock %}
+{% block main %}
+<section class="head"><h1>{{ _('Auditoría') }}</h1><span class="muted">{{ _('Quién hizo qué, cuándo y con qué resultado. Se guardan los últimos') }} {{ log_days }} {{ _('días.') }}</span>{{ search_head(filters, found, total, '/auditoria') }}</section>
+{% if total %}
+<section class="table"><table id="resultados">
+<thead><tr><th>{{ _('Fecha') }}</th><th>{{ _('Quién') }}</th><th>{{ _('Desde') }}</th><th>{{ _('Acción') }}</th><th>{{ _('Máquina') }}</th><th>{{ _('Resultado') }}</th><th>{{ _('Detalle') }}</th></tr>
+<tr class="filters"><th>{{ search('fecha', _('Fecha'), filters) }}</th><th>{{ search('quien', _('Quién'), filters) }}</th><th>{{ search('desde', _('Desde'), filters) }}</th><th>{{ search('accion', _('Acción'), filters) }}</th><th>{{ search('maquina', _('Máquina'), filters) }}</th><th>{{ search('resultado', _('Resultado'), filters, options) }}</th><th>{{ search('detalle', _('Detalle'), filters) }}</th></tr></thead><tbody>
+{% for e in entries %}
+<tr><td class="date">{{ e.fecha }}</td><td>{{ e.quien }}</td><td class="num muted">{{ e.ip or '' }}</td><td class="name">{{ e.accion }}</td><td>{% if e.vmid is not none %}<strong>{{ e.name or _('sin nombre') }}</strong> <span class="muted">{{ e.vmid }}</span>{% endif %}</td><td>{{ badge(e.result) }}</td><td class="full wrap">{{ e.detalle }}{% if e.target %} <span class="{{ 'file' if e.vmid is not none else 'muted' }}">{{ e.target }}</span>{% endif %}</td></tr>
+{% endfor %}
+</tbody></table>{% if not entries %}<p class="muted">{{ _('Nada coincide con el filtro.') }}</p>{% endif %}</section>
+<div id="paginas">{{ pager(page_number, more, extra) }}</div>
+{% else %}<p class="muted">{{ _('Aún no hay nada.') }}</p>{% endif %}
+{% endblock %}

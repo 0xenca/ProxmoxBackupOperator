@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}{{ _('Historial') }}{% endblock %}
+{% block main %}
+<section class="head"><h1>{{ _('Historial') }}</h1><span class="muted">{{ _('Se guardan los últimos') }} {{ log_days }} {{ _('días.') }}</span>{% if vmid %}<span class="muted">{{ _('Solo la máquina') }} {{ vmid }}. <a href="/historial">{{ _('Ver todo') }}</a></span>{% endif %}{{ search_head(filters, found, total, '/historial', vmid) }}</section>
+{% if total %}
+<section class="table"><table id="resultados">
+<thead><tr><th>{{ _('Fecha') }}</th><th>{{ _('Qué') }}</th><th>{{ _('Resultado') }}</th><th>{{ _('Detalle') }}</th><th>{{ _('Pedida por') }}</th><th class="opt">{{ _('Duración') }}</th><th class="opt">{{ _('Tamaño') }}</th><th></th></tr>
+<tr class="filters"><th>{{ search('fecha', _('Fecha'), filters) }}</th><th>{{ search('que', _('Qué'), filters) }}</th><th>{{ search('resultado', _('Resultado'), filters, options) }}</th><th>{{ search('detalle', _('Detalle'), filters) }}</th><th>{{ search('quien', _('Pedida por'), filters) }}</th><th class="opt"></th><th class="opt"></th><th></th></tr></thead>
+{% for e in entries %}
+<tbody><tr>
+  <td class="date">{{ e.fecha }}</td>
+  <td class="name">{{ e.que }}{% if e.maquina %} <span class="muted">{{ e.maquina }}</span>{% endif %}</td>
+  <td>{{ badge(e.result) }}</td>
+  <td class="full">{{ e.detalle }}</td>
+  <td class="muted">{{ e.quien }}</td>
+  <td class="num opt">{{ (e.ended - e.started)|duration if e.kind == 'copia' }}</td>
+  <td class="num opt">{{ e.size|size if e.size }}</td>
+  <td class="does">{% if e.machines %}<button type="button" class="link" data-more="r{{ loop.index }}" aria-expanded="false">{{ _('Ver decisiones') }}</button>{% endif %}</td>
+</tr>
+{% if e.machines %}<tr class="more" id="r{{ loop.index }}" hidden><td colspan="8"><ul class="plain">
+  {% for m in e.machines %}<li><span class="badge {{ {'copiar':'run','no':'good','esperar':'wait'}[m.action] }}">{{ {'copiar':'copiar','no':_('al día'),'esperar':'esperar'}[m.action]|t }}</span> <strong>{{ m.name }}</strong> <span class="muted">{{ m.vmid }}{{ _(', simulado') if m.simulated }}</span> {{ m.reason|t }}</li>{% endfor %}
+</ul></td></tr>{% endif %}</tbody>
+{% endfor %}
+</table>{% if not entries %}<p class="muted">{{ _('Nada coincide con el filtro.') }}</p>{% endif %}</section>
+<div id="paginas">{{ pager(page_number, more, extra) }}</div>
+{% else %}<p class="muted">{{ _('Aún no hay nada.') }}</p>{% endif %}
+{% endblock %}
