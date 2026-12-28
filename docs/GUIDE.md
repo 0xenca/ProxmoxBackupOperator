@@ -98,6 +98,7 @@ Good to know:
 - **Protected backups are separate.** They are never deleted automatically, and making a protected backup does not delete the normal one. Proxmox allows this user 5 per machine unless you raise the limit on the storage.
 - **If Proxmox finishes with warnings** (`WARNINGS`), the app keeps both backups and tells you. The next good backup clears the older ones.
 - **If you rename a machine**, it counts as a different one. Backups with the old name can only be deleted by hand.
+- **When it reads Proxmox.** Only before each review, before each backup and when you press “Refresh”. There is no background polling: the header shows when the data was read. What happened in between comes from the Proxmox task log, however long ago the last reading was. If Proxmox has already deleted part of that log, or a cluster node is off, the app is in doubt and backs up.
 - **When a backup starts.** Only in the scheduled review, in a retry, or when you press “Review and back up now” or “Back up now”. Backups are queued one at a time, so the last one can start much later. Excluding a machine removes its waiting automatic backup from the queue.
 - **History, audit and analytics keep 30 days.** Older entries are removed automatically. Backups do not depend on them.
 - **When in doubt, it backs up.** If there are no logs to tell whether a machine was used, it makes the backup.
@@ -146,6 +147,6 @@ You do this in Proxmox, so it works even if the app is gone.
 
 ## 7. Where the data is
 
-In `/var/lib/pbo`, inside the container, as JSON files: `ajustes.json` (settings), `claves.json` (secrets), `estado.json` (state), `espacio.json` (space used each day), and one `historial` (history) and one `auditoria` (audit) file per month, with one JSON record per line.
+In `/var/lib/pbo`, inside the container, as JSON files: `ajustes.json` (settings), `claves.json` (secrets), `estado.json` (state), `espacio.json` (space used each day), `lectura.json` (the last reading of Proxmox), and one `historial` (history) and one `auditoria` (audit) file per month, with one JSON record per line.
 
 Only the app can read the secrets file, but it is not encrypted. Anyone who signs in to the container as an administrator, or opens a backup of it, could read them.

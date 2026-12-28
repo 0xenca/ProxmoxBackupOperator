@@ -143,6 +143,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
                     "zone": str(service.tz),
                     "zone_offset": int(datetime.now(service.tz).utcoffset().total_seconds() // 60),
                     "configured": service.configured(), "refreshed_at": service.refreshed_at,
+                    "phase": service.phase,
                     "ok": request.query_params.get("ok"), "error": request.query_params.get("error")}
             return templates.TemplateResponse(request, name, {**base, **ctx})
 
@@ -266,7 +267,8 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
         with store.lock:
             cur = store.state["current"]
             return {"v": [service.refreshed_at, cur and [cur["id"], cur["attempt"]], len(store.state["queue"]),
-                          store.state["connection"]["ok"], store.settings["mode"]]}
+                          store.state["connection"]["ok"], store.settings["mode"]],
+                    "phase": tr(service.phase) if service.phase else ""}
 
     @app.post("/actualizar")
     def refresh(request: Request, session=Depends(user), data=Depends(form)):
@@ -509,6 +511,20 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
                     ip=client_ip(request))
         return back(path, ok="Guardado.")
 
+    def reread(save_it) -> RedirectResponse:
+        """Guarda y, si ha cambiado algo de la conexión, lee Proxmox con los datos nuevos."""
+        def now():
+            with store.lock:
+                return dict(store.settings["proxmox"]), store.secrets["proxmox_token"]
+        before = now()
+        response = save_it()
+        after = now()
+        if any(before[0][k] != after[0][k] for k in ("host", "port", "storage")):
+            service.forget_reading()
+        if before != after and service.configured():
+            service.refresh(names=True)
+        return response
+
     @app.post("/ajustes/proxmox")
     def set_proxmox(request: Request, session=Depends(user), data=Depends(form)):
         def change(s, k):
@@ -533,13 +549,13 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
                     raise NotAllowed("Hay una copia en marcha. Espera a que termine para cambiar de servidor.")
                 p["cert_pem"] = ""
                 # Lo aprendido del servidor anterior no vale para este.
-                for key in ("usage", "task_cursor", "log_from"):
+                for key in ("usage", "task_cursor", "log_from", "away"):
                     store.state[key] = {}
                 store.save_state()
             p.update(host=host, port=port, token_id=token_id, tls=tls)
             if token:
                 k["proxmox_token"] = token
-        return save(request, session, "conexión con Proxmox", change)
+        return reread(lambda: save(request, session, "conexión con Proxmox", change))
 
     @app.post("/ajustes/huella")
     def set_fingerprint(request: Request, session=Depends(user), data=Depends(form)):
@@ -553,7 +569,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
             if proxmox.fingerprint(pem) != data.get("fingerprint"):
                 raise NotAllowed("El certificado ha cambiado mientras lo confirmabas. Compruébalo otra vez.")
             s["proxmox"]["cert_pem"] = pem
-        return save(request, session, "huella del certificado", change)
+        return reread(lambda: save(request, session, "huella del certificado", change))
 
     @app.post("/ajustes/probar")
     def test_proxmox(request: Request, session=Depends(user), data=Depends(form)):
@@ -579,9 +595,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
             if store.state["current"]:
                 raise NotAllowed("Hay una copia en marcha. Espera a que termine para cambiar de almacenamiento.")
             s["proxmox"]["storage"] = name
-        response = save(request, session, "almacenamiento", change)
-        service.refreshed_at = None
-        return response
+        return reread(lambda: save(request, session, "almacenamiento", change))
 
     @app.post("/ajustes/modo")
     def set_mode(request: Request, session=Depends(user), data=Depends(form)):

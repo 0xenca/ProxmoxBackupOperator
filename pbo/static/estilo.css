@@ -98,6 +98,10 @@ button:hover { border-color: var(--soft); }
 button.primary { background: var(--ink); color: var(--inv); border-color: var(--ink); }
 button.danger { background: none; color: var(--ink); border: 2px solid var(--ink); font-weight: 700; } button.danger::before { content: "✕ "; }
 button.link { border: 0; background: none; color: var(--ink); padding: 3px 4px; }
+button[aria-busy=true], button[aria-busy=true]:hover { cursor: progress; pointer-events: none; }
+button[aria-busy=true]::before, .phase:not(:empty)::before { content: ""; display: inline-block; width: .8em; height: .8em; margin-right: 6px; vertical-align: -.08em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: turn .8s linear infinite; }
+@keyframes turn { to { transform: rotate(1turn); } } @media (prefers-reduced-motion: reduce) { button[aria-busy=true]::before, .phase:not(:empty)::before { animation-duration: 6s; } }
+.phase { color: var(--ink); }
 button:disabled { opacity: .5; cursor: not-allowed; }
 summary { cursor: pointer; color: var(--ink); padding: 3px 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

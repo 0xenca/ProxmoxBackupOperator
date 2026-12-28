@@ -22,7 +22,7 @@
   <div><dt>{{ _('Intentos fallidos') }}</dt><dd>{{ total.failed }}</dd></div>
   <div><dt>{{ _('Duración media') }}</dt><dd>{{ total.mean|duration if total.mean is not none else '—' }}</dd></div>
   <div><dt>{{ _('Velocidad media') }}</dt><dd>{{ speed(total.speed) or '—' }}</dd></div>
-  <div><dt>{{ _('Ocupado ahora') }}</dt><dd>{{ days[-1].space|size if days[-1].space is not none else '—' }}</dd></div>
+  <div>{% set known = days|rejectattr('space', 'none')|list %}<dt>{{ _('Ocupado en la última lectura') }}</dt><dd>{{ known[-1].space|size if known else '—' }}</dd></div>
 </dl>
 <div class="charts">
 {{ chart(_('Copiado cada día'), _('Tamaño de las copias nuevas.'), 'size', bytes) }}

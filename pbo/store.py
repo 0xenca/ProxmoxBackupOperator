@@ -178,6 +178,7 @@ DEFAULT_STATE = {
     "usage": {},  # ID -> último uso visto
     "task_cursor": {},  # nodo -> hasta dónde se ha leído el registro de tareas
     "log_from": {},  # nodo -> desde cuándo hay registro de tareas
+    "away": {},  # nodo apagado -> cuándo se vio así por primera vez
     "last_review": None,
     "to_delete": {},  # copias antiguas con permiso para borrarse -> intentos hechos
     "connection": {"ok": None, "error": "", "since": None},
@@ -204,8 +205,10 @@ class Store:
         self.audit_log = JsonLog(self.folder, "auditoria")
         self._space = JsonFile(self.folder / "espacio.json", {"days": {}})
         self.space = self._space.load()
+        self._reading = JsonFile(self.folder / "lectura.json", {"at": None, "machines": [], "copies": [], "storages": []})
+        self.reading = self._reading.load()
         self.prune_logs()
-        for f in (self._settings, self._secrets, self._state, self._space):
+        for f in (self._settings, self._secrets, self._state, self._space, self._reading):
             if f.recovered:
                 self.audit("automático", "recuperar archivo dañado", f.path.name, "aviso")
 
@@ -219,6 +222,11 @@ class Store:
             days = {**self.space["days"], day: {"size": size, "count": count}}
             self.space["days"] = {d: v for d, v in sorted(days.items()) if d in keep}
             self._space.save(self.space)
+
+    def save_reading(self, at: float | None, machines: list, copies: list, storages: list) -> None:
+        """Guarda la última lectura de Proxmox para enseñarla también después de reiniciar."""
+        with self.lock:
+            self._reading.save({"at": at, "machines": machines, "copies": copies, "storages": storages})
 
     def save_settings(self) -> None:
         with self.lock:

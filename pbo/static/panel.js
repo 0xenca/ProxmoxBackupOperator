@@ -3,28 +3,82 @@ const words = document.documentElement.lang === "es" ? {
   copied: "Copiado", copy: "Copiar", byHand: "Selecciónalo y cópialo a mano", marked: (n) => `Borrar las marcadas (${n})`,
   all: "todo", filterBy: "Filtrar por ", clear: "Limpiar", shown: (n, all) => `Filtro: ${n} de ${all}`,
   zones: (app, mine, at, local) => `La app usa la hora de ${app} y tu navegador la de ${mine}. La revisión de las ${at} empieza a las ${local} de tu hora. `,
-  use: "Usar ", change: "Cambiarla en Ajustes",
+  use: "Usar ", change: "Cambiarla en Ajustes", now: "ahora mismo",
 } : {
   copied: "Copied", copy: "Copy", byHand: "Select it and copy it by hand", marked: (n) => `Delete the ticked ones (${n})`,
   all: "all", filterBy: "Filter by ", clear: "Clear", shown: (n, all) => `Filter: ${n} of ${all}`,
   zones: (app, mine, at, local) => `The app runs on ${app} time and your browser on ${mine}. The ${at} review starts at ${local} your time. `,
-  use: "Use ", change: "Change it in Settings",
+  use: "Use ", change: "Change it in Settings", now: "just now",
 };
 
-// Recarga la página de máquinas cuando cambia algo, salvo que se esté usando un formulario.
-if (location.pathname === "/") {
-  let last = null;
-  setInterval(async () => {
+// Todo botón que manda algo dice que está en ello hasta que llega la respuesta, y no se puede pulsar dos veces.
+let sending = false;
+function working(button, on) {
+  if (on === (button.getAttribute("aria-busy") === "true")) return;
+  if (on) {
+    button.dataset.label = button.textContent;
+    button.style.minWidth = button.offsetWidth + "px";
+    if (button.dataset.busy) button.textContent = button.dataset.busy;
+    button.setAttribute("aria-busy", "true");
+  } else {
+    button.textContent = button.dataset.label;
+    button.style.minWidth = "";
+    button.removeAttribute("aria-busy");
+  }
+}
+document.addEventListener("submit", (event) => {
+  if (event.defaultPrevented) return;
+  if (sending) return event.preventDefault();
+  sending = true;
+  const button = event.submitter || event.target.querySelector("button");
+  if (button) working(button, true);
+  if (button?.matches("[data-reads]")) look(400);
+});
+// Al volver atrás, el navegador puede enseñar la página tal como se quedó.
+window.addEventListener("pageshow", (event) => {
+  if (!event.persisted) return;
+  sending = false;
+  document.querySelectorAll("[aria-busy=true]").forEach((b) => working(b, false));
+});
+
+// De cuándo son los datos, contado desde ahora.
+function ages() {
+  const text = new Intl.RelativeTimeFormat(document.documentElement.lang, { numeric: "always" });
+  for (const x of document.querySelectorAll("[data-ago]")) {
+    const minutes = Math.max(0, Math.round((Date.now() / 1000 - Number(x.dataset.ago)) / 60));
+    x.textContent = "(" + (minutes < 1 ? words.now : minutes < 60 ? text.format(-minutes, "minute")
+      : minutes < 2880 ? text.format(-Math.round(minutes / 60), "hour") : text.format(-Math.round(minutes / 1440), "day")) + ")";
+  }
+}
+ages();
+setInterval(ages, 30000);
+
+// Pregunta a la app, no a Proxmox, si hay algo nuevo que enseñar y qué está leyendo.
+// La página de máquinas se recarga cuando cambia algo, salvo que se esté usando un formulario.
+const place = document.querySelector("[data-phase]");
+let last = null, timer, reads = document.querySelector("[data-reads]");
+function look(wait) {
+  clearTimeout(timer);
+  timer = setTimeout(async () => {
+    let next = 5000;
     try {
       const r = await fetch("/estado");
       if (r.status === 401) return location.assign("/entrar");
-      const now = JSON.stringify((await r.json()).v);
+      const { v, phase } = await r.json(), now = JSON.stringify(v);
+      if (place) {
+        if (place.textContent !== phase) place.textContent = phase;
+        place.previousElementSibling.hidden = Boolean(phase);
+      }
+      if (reads && !sending) working(reads, Boolean(phase));
+      if (phase || sending) next = 700;
       const busy = document.querySelector("details[open], tr.more:not([hidden]), :checked[form]") || document.activeElement?.matches("input,select");
-      if (last !== null && now !== last && !busy) return location.replace("/");
+      if (location.pathname === "/" && last !== null && now !== last && !busy && !sending) return location.replace("/");
       if (last === null || !busy) last = now;
     } catch { /* sin conexión: se vuelve a intentar */ }
-  }, 5000);
+    look(next);
+  }, wait);
 }
+if (place) look(place.textContent ? 300 : 5000);
 
 // Copiar órdenes. El portapapeles moderno solo funciona con HTTPS, así que hay un segundo camino.
 for (const button of document.querySelectorAll("button[data-copy]")) {

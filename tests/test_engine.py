@@ -358,6 +358,18 @@ def test_locked_machine_waits(w):
 def test_renamed_while_queued(w):
     w.pve.guest(100, "a")
     w.review()
+    w.clock.advance(600)
+    w.pve.guests[100]["name"] = w.pve.guests[100]["config"]["name"] = "b"
+    w.work()
+    assert w.last()["name"] == "b" and w.last()["result"] == "correcto"
+    assert w.service.machine(100)["name"] == "b"
+    assert w.service.copies[0]["name"] == "b"
+
+
+def test_trial_mode_does_not_follow_a_new_name(w):
+    w.store.settings.update(mode="prueba", test_machines=["100/a"])
+    w.pve.guest(100, "a")
+    w.review()
     w.pve.guests[100]["name"] = "b"
     w.work()
     assert w.last()["result"] == "cancelada" and not w.pve.wrote()
@@ -809,3 +821,126 @@ def test_old_logs_are_removed_every_day(w):
     w.clock.advance(DAY)
     w.service._monitor_step(), w.service._monitor_step()
     assert done == [1]
+
+
+# --- Sin lecturas de fondo ---------------------------------------------------------------------
+
+def quiet(w, hours):
+    """Deja pasar el tiempo como los dos hilos y devuelve lo que se le ha pedido a Proxmox."""
+    w.pve.calls.clear()
+    for _ in range(int(hours * 60)):
+        w.clock.advance(60)
+        w.service._monitor_step(), w.service.work_once()
+    return list(w.pve.calls)
+
+
+def test_nothing_is_read_without_pending_work(w):
+    w.pve.guest(100, "a")
+    w.pve.backup(100, 1)
+    w.clock.now += 3600  # pasada la hora de revisar
+    assert quiet(w, 20) == []
+    assert quiet(w, 5) and w.service.refreshed_at > w.clock() - 5 * 3600, "a la hora de revisar sí se lee"
+    assert w.last("revisión")["who"] == "automático"
+    w.pve.down = True
+    w.service.refresh()
+    w.pve.down = False
+    assert quiet(w, 10) == [], "tampoco para ver si ha vuelto la conexión"
+
+
+def test_last_reading_survives_a_restart_without_asking(w):
+    w.pve.guest(100, "a")
+    w.pve.backup(100, 1)
+    w.clock.now += 3600
+    w.service.refresh()
+    before = (w.service.machines, w.service.copies, w.service.refreshed_at)
+    w.pve.calls.clear()
+    w.restart()
+    assert (w.service.machines, w.service.copies, w.service.refreshed_at) == before
+    assert w.service.surplus() == [] and quiet(w, 2) == []
+
+
+def test_reads_just_before_a_queued_copy(w):
+    w.pve.guest(100, "a")
+    w.service.refresh()
+    w.service.copy_now(100, "admin")
+    w.clock.advance(3600)
+    w.pve.guest(101, "nueva")
+    w.work()
+    assert w.last()["result"] == "correcto" and w.service.machine(101)
+
+
+def test_retries_keep_their_time(w):
+    w.pve.guest(100, "a")
+    w.pve.fail_next = ["job errors"]
+    w.review(), w.work()
+    w.clock.advance(15 * 60)
+    w.work()
+    assert w.last()["attempt"] == 2 and w.last()["result"] == "correcto"
+
+
+def test_approved_deletions_wait_for_the_connection(w):
+    w.pve.guest(100, "a")
+    old, _ = w.pve.backup(100, 5), w.pve.backup(100, 1)
+    w.service.refresh()
+    w.service.authorize([old])
+    w.clock.advance(600)
+    w.pve.down = True
+    w.work()
+    assert w.store.state["to_delete"] == {old: 0}, "sin conexión no gasta intentos"
+    w.pve.down = False
+    w.clock.advance(300)
+    w.work()
+    assert old not in w.of(100) and not w.store.state["to_delete"]
+
+
+# --- Saber si se usó, solo con el registro de Proxmox ------------------------------------------
+
+def test_use_between_weekly_reviews_is_seen(w):
+    w.pve.guest(100, "a"), w.pve.guest(101, "b")
+    w.pve.backup(100, 1), w.pve.backup(101, 1)
+    assert w.decide(100).action == w.decide(101).action == rules.SKIP
+    w.clock.advance(2 * DAY)
+    w.pve.start(100, minutes=5)  # encendida y apagada entre dos lecturas
+    w.clock.advance(5 * DAY)
+    assert w.decide(100).action == rules.COPY
+    assert w.decide(101).action == rules.SKIP
+
+
+def test_shut_down_from_inside_after_the_copy(w):
+    w.pve.guest(100, "a", running=True)
+    w.review(), w.work()
+    w.clock.advance(3 * DAY)
+    w.pve.guests[100]["running"] = False  # apagada desde dentro: no deja tarea
+    assert w.decide(100).action == rules.COPY
+
+
+@pytest.mark.parametrize("status,action", [("start failed: got timeout", rules.COPY), ("unexpected status", rules.COPY),
+                                           ("no such disk", rules.SKIP)])
+def test_start_that_may_have_worked_counts_as_use(w, status, action):
+    w.pve.guest(100, "a")
+    w.pve.backup(100, 3)
+    w.pve.task("qmstart", 100, w.clock() - DAY, status=status)
+    assert w.decide(100).action == action
+
+
+def test_log_lost_between_readings_means_copy(w):
+    w.pve.guest(100, "a")
+    w.pve.backup(100, 1)
+    assert w.decide(100).action == rules.SKIP
+    w.clock.advance(7 * DAY)
+    w.pve.tasks.clear()  # Proxmox ha rotado el registro
+    w.pve.task("aptupdate", start=w.clock() - DAY)
+    d = w.decide(100)
+    assert d.action == rules.COPY and "Ante la duda" in d.reason
+
+
+def test_node_that_is_off_leaves_doubt_until_it_is_copied(w):
+    w.pve.guest(100, "a")
+    w.pve.backup(100, 1)
+    w.decide(100)
+    w.store.state["task_cursor"]["otro"] = w.clock()
+    w.clock.advance(DAY)
+    assert w.decide(100).action == rules.COPY
+    w.review(), w.work()
+    w.clock.advance(DAY)
+    assert w.decide(100).action == rules.SKIP, "no se repite cada día mientras siga apagado"

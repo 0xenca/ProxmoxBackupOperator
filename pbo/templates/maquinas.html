@@ -7,13 +7,13 @@
   <span><strong>{{ rows|selectattr('decision.action', 'eq', 'copiar')|list|length }}</strong> {{ _('para copiar') }}</span>
   <span><strong>{{ rows|selectattr('running')|list|length }}</strong> {{ _('encendidas') }}</span>
   <span class="muted">{{ _('Próxima revisión:') }} {{ next_review|when }}</span>
-  <span class="muted">{{ _('Datos leídos:') }} {{ refreshed_at|when }}</span>
+  {{ read_at(refreshed_at, phase) }}
   <div class="actions">
-    <form method="post" action="/actualizar">{{ csrf_field(csrf) }}<button>{{ _('Actualizar') }}</button></form>
+    <form method="post" action="/actualizar">{{ csrf_field(csrf) }}<button data-reads data-busy="{{ _('Actualizando…') }}">{{ _('Actualizar') }}</button></form>
     {% if acting %}<details class="pop go"><summary>{{ _('Revisar y copiar ahora') }}</summary>
     <form method="post" action="/revisar" class="stack">{{ csrf_field(csrf) }}<p>{{ _('Con lo que se sabe ahora, empezaría a copiar') }} <strong>{{ _('sin esperar a la hora programada') }}</strong>: {{ acting|join(', ') }}.</p>
-      <button class="primary">{{ _('Sí, revisar y copiar') }}</button></form></details>
-    {% else %}<form method="post" action="/revisar">{{ csrf_field(csrf) }}<button class="primary">{{ _('Revisar ahora') }}</button></form>{% endif %}
+      <button class="primary" data-busy="{{ _('Revisando…') }}">{{ _('Sí, revisar y copiar') }}</button></form></details>
+    {% else %}<form method="post" action="/revisar">{{ csrf_field(csrf) }}<button class="primary" data-busy="{{ _('Revisando…') }}">{{ _('Revisar ahora') }}</button></form>{% endif %}
   </div>
 </section>
 
@@ -62,7 +62,7 @@
     <span class="muted">{{ _('desde el') }} {{ current.started|when }}{{ _(', intento') }} {{ current.attempt + 1 }}</span>
     {% if current.upid %}<details class="pop"><summary>{{ _('Cancelar') }}</summary>
       <form method="post" action="/cancelar" class="stack">{{ csrf_field(csrf) }}<input type="hidden" name="label" value="{{ current.vmid }}/{{ current.name }}">
-        <p>{{ _('Se pierde esta copia. La anterior se conserva.') }}</p><button class="danger">{{ _('Sí, cancelar') }}</button></form></details>{% endif %}</div>{% endif %}
+        <p>{{ _('Se pierde esta copia. La anterior se conserva.') }}</p><button class="danger" data-busy="{{ _('Cancelando…') }}">{{ _('Sí, cancelar') }}</button></form></details>{% endif %}</div>{% endif %}
   {% for j in queue %}<div><strong>{{ j.name }}</strong> <span class="badge">{{ (_('reintento') ~ ' ') ~ j.attempt if j.attempt else _('en espera') }}</span>
     {% if j.not_before %}<span class="muted">{{ _('no antes del') }} {{ j.not_before|when }}</span>{% endif %}
     <form method="post" action="/cola/{{ j.id }}/quitar">{{ csrf_field(csrf) }}<input type="hidden" name="label" value="{{ j.vmid }}/{{ j.name }}"><button class="link">{{ _('Quitar') }}</button></form></div>{% endfor %}

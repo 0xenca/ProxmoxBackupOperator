@@ -14,7 +14,7 @@
   <form method="post" action="/entrar{{ '?idioma=' ~ chosen if chosen }}" class="card stack">
     <label>{{ _('Usuario') }} <input name="username" autocomplete="username" autocapitalize="none" required autofocus></label>
     <label>{{ _('Contraseña') }} <input name="password" type="password" autocomplete="current-password" required></label>
-    <button class="primary">{{ _('Entrar') }}</button>
+    <button class="primary" data-busy="{{ _('Entrando…') }}">{{ _('Entrar') }}</button>
   </form>
   <p class="lang">{% for id, label in languages.items() %}<a href="/entrar?idioma={{ id }}" lang="{{ id }}"{% if lang() == id %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</p>
 </main>

@@ -11,13 +11,20 @@ COPY, SKIP, WAIT = "copiar", "no", "esperar"
 # Tareas de Proxmox que significan que la máquina se ha usado.
 START_TASKS = {"qmstart", "vzstart", "qmresume", "vzresume", "qmreboot", "vzreboot", "qmreset"}
 # Tareas que cambian su contenido, aunque terminen mal.
-CHANGE_TASKS = {"qmrestore", "vzrestore", "qmrollback", "vzrollback", "qmcreate", "vzcreate", "qmmove", "move_volume"}
+CHANGE_TASKS = {"qmrestore", "vzrestore", "qmrollback", "vzrollback", "qmcreate", "vzcreate", "qmmove", "move_volume",
+                "qmdestroy", "vzdestroy", "vzmount", "push_file"}
 
 # Notas, datos internos de Proxmox y cosas que cambia él solo: no son cambios de la máquina.
 _IGNORED_CONFIG = {"digest", "lock", "parent", "description", "snaptime", "vmstate", "lxc", "cipassword", "meta", "vmgenid"}
 # Pueden llevar claves: se compara su huella y nunca se guardan ni se enseñan.
 _PRIVATE_CONFIG = {"args", "sshkeys", "ciuser", "cicustom"}
 PRIVATE = "huella:"
+
+
+def may_have_started(status) -> bool:
+    """¿Pudo llegar a encenderse? Con un tiempo agotado o una tarea cortada, Proxmox no lo sabe: cuenta como uso."""
+    status = str(status or "OK")
+    return status.startswith(("OK", "WARNINGS", "RUNNING")) or "timeout" in status or "unexpected status" in status
 
 
 def key_of(vmid, name) -> str:

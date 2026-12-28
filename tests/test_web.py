@@ -340,3 +340,38 @@ def test_telegram_failure_hides_the_key_and_blocks_nothing(w):
     n.pending.join()
     e = w.last("aviso")
     assert "No se envió" in e["detail"] and BOT not in str(e)
+
+
+def test_status_says_what_is_being_read(site, w):
+    login(site)
+    assert site.get("/estado").json()["phase"] == ""
+    w.service.phase = "Leyendo las máquinas: 3 de 12"
+    assert site.get("/estado").json()["phase"] == "Leyendo las máquinas: 3 de 12"
+    assert "Leyendo las máquinas: 3 de 12" in site.get("/").text
+    w.store.settings["language"] = "en"
+    assert site.get("/estado").json()["phase"] == "Reading machines: 3 of 12"
+
+
+def test_changing_the_storage_reads_again_and_forgets_the_old_one(site, w):
+    w.pve.guest(100, "a")
+    login(site)
+    w.service.refresh()
+    w.service.storages.append({"storage": "otro", "type": "nfs", "active": 0})
+    post(site, "/ajustes/almacenamiento", storage="otro")
+    assert not w.service.machines and w.service.refreshed_at is None
+    assert w.store.state["connection"]["ok"] is False
+    w.service.storages.append({"storage": "nube", "type": "cifs", "active": 1})
+    from fake_proxmox import STORAGE
+    w.service.storages.append({"storage": STORAGE, "type": "cifs", "active": 1})
+    post(site, "/ajustes/almacenamiento", storage=STORAGE)
+    assert w.service.machine(100) and w.service.refreshed_at
+
+
+def test_opening_pages_does_not_read_proxmox(site, w):
+    w.pve.guest(100, "a")
+    login(site)
+    w.service.refresh()
+    w.pve.calls.clear()
+    for path in ("/", "/copias", "/historial", "/auditoria", "/analiticas", "/ajustes", "/estado"):
+        assert site.get(path).status_code == 200
+    assert not w.pve.calls

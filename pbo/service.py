@@ -1,4 +1,4 @@
-"""El motor: vigila Proxmox, decide, copia de una en una y borra lo que sobra."""
+"""El motor: consulta Proxmox, decide, copia de una en una y borra lo que sobra."""
 
 import logging
 import threading
@@ -14,11 +14,13 @@ from .rules import COPY, Decision, key_of
 
 log = logging.getLogger("pbo")
 
-POLL_SECONDS = 300
+RETRY_READ_SECONDS = 60  # si no se puede leer Proxmox a la hora de revisar, cada cuánto se vuelve a probar
+FRESH_SECONDS = 60  # antes de copiar no se repite una lectura tan reciente
 CATCH_UP_SECONDS = 2 * 3600  # si la app estaba parada a la hora de revisar, aún lo hace dentro de este margen
 FIRST_LOG_DAYS = 90
 FILE_WAIT_SECONDS = 600  # lo que puede tardar el almacenamiento en enseñar una copia recién hecha
 NAME_RETRY_SECONDS = (300, 1800, 7200, 21600)  # esperas para volver a leer el nombre de una copia que no se dejó
+MAX_TASKS = 50000
 FORGET_SECONDS = 30 * 86400
 DELETE_TRIES = 5
 # Lo que hace falta para reconocer más tarde una copia que Proxmox ya ha hecho o está haciendo.
@@ -38,10 +40,12 @@ class Service:
         self.wake = threading.Event()
         self.sleep = sleep or (lambda s: self.stop.wait(s))
         self.notifier = notifier or Notifier(store)
-        self.machines: list[dict] = []  # foto de la última consulta
-        self.copies: list[dict] = []
-        self.storages: list[dict] = []
-        self.refreshed_at: float | None = None
+        # La última lectura de Proxmox. Se guarda en disco: al arrancar no se lee nada por leer.
+        self.machines: list[dict] = store.reading["machines"]
+        self.copies: list[dict] = store.reading["copies"]
+        self.storages: list[dict] = store.reading["storages"]
+        self.refreshed_at: float | None = store.reading["at"]
+        self.phase = ""  # qué se está leyendo ahora mismo, para enseñarlo en el panel
         self.refresh_lock = threading.Lock()
         self.started_at = clock()
         self.last_queued: list[str] = []
@@ -93,7 +97,18 @@ class Service:
             m = self.store.settings["machines"].get(key, {})
             return bool(m.get("excluded")), int(m.get("frequency_days") or self.store.settings["frequency_days"])
 
-    # --- Vigilancia ------------------------------------------------------------
+    # --- Lectura ---------------------------------------------------------------
+
+    def forget_reading(self) -> None:
+        """Al cambiar de servidor o de almacenamiento, lo leído del anterior ya no vale."""
+        with self.store.lock:
+            self.machines, self.copies, self.storages, self.refreshed_at = [], [], [], None
+            self.store.save_reading(None, [], [], [])
+
+    def ensure_fresh(self) -> bool:
+        """Antes de trabajar se lee Proxmox, salvo que se acabe de leer."""
+        fresh = self.refreshed_at is not None and 0 <= self.clock() - self.refreshed_at < FRESH_SECONDS
+        return fresh or self.refresh(names=True)
 
     def refresh(self, names: bool = False) -> bool:
         """Lee máquinas, tareas y copias. Devuelve False si no se ha podido.
@@ -106,6 +121,8 @@ class Service:
             except ProxmoxError as e:
                 self._connection(False, str(e))
                 return False
+            finally:
+                self.phase = ""
             self._connection(True, "")
             return True
 
@@ -127,14 +144,25 @@ class Service:
     def _refresh(self) -> None:
         api = self.client()
         started = self.clock()
+        self.phase = "Conectando con Proxmox"
         resources = api.resources()
         nodes = [r["node"] for r in resources if r.get("type") == "node" and r.get("status") == "online"]
         if not nodes:
             raise ProxmoxError("Proxmox no enseña ningún servidor encendido. ¿Le falta el permiso Sys.Audit al usuario?")
         guests = [r for r in resources if r.get("type") in ("qemu", "lxc")]
 
+        with self.store.lock:
+            # De un servidor apagado no se puede leer si algo se usó en él: hasta que vuelva hay duda.
+            away = self.store.state["away"]
+            for node in self.store.state["task_cursor"]:
+                if node not in nodes:
+                    away.setdefault(node, started)
+            for node in nodes:
+                away.pop(node, None)
+
         # Primero el uso: hay que apuntarlo aunque el almacenamiento no esté conectado.
         # Mientras se copia una máquina apagada, y unos segundos después, Proxmox la enseña como encendida.
+        self.phase = "Leyendo el registro de encendidos"
         copied_lately = any([self._read_tasks(api, node, started) for node in nodes])
         for g in guests:
             g["running"] = g.get("status") == "running" and g.get("lock") != "backup"
@@ -153,10 +181,12 @@ class Service:
         with self.store.lock:
             self.store.save_state()
             storage = self.store.settings["proxmox"]["storage"]
+        self.phase = "Leyendo la lista de copias"
         found, copies = self._list_copies(api, nodes, storage)
 
         machines = []
-        for g in guests:
+        for i, g in enumerate(guests, 1):
+            self.phase = f"Leyendo las máquinas: {i} de {len(guests)}"
             vmid = int(g["vmid"])
             name = g.get("name") or rules.config_name({}, g["type"], vmid)
             options, error = None, ""
@@ -170,6 +200,7 @@ class Service:
                              "kind": g["type"], "running": g["running"], "lock": g.get("lock") or "",
                              "config": options, "error": error})
 
+        self.phase = "Comprobando de quién es cada copia"
         self._learn_copies(api, copies)
         with self.store.lock:
             # Una copia terminada mientras se leía la lista puede faltar en ella.
@@ -180,6 +211,7 @@ class Service:
             self.machines = sorted(machines, key=lambda m: m["vmid"])
             self.refreshed_at = started
             self.store.save_state()
+            self.store.save_reading(started, self.machines, self.copies, self.storages)
             self.store.note_space(stats.day_of(started, self.tz), sum(c["size"] for c in self.copies), len(self.copies),
                                   stats.last_days(started, self.tz))
 
@@ -287,21 +319,24 @@ class Service:
         while True:
             page = api.tasks(node, since=since, limit=500, start=len(tasks))
             tasks += page
-            if len(page) < 500 or len(tasks) >= 50000:
+            if len(page) < 500 or len(tasks) >= MAX_TASKS:
                 break
+        # Si Proxmox ya ha tirado apuntes que no se llegaron a leer, el registro solo vale desde el más antiguo que queda.
         log_from = None
-        if first:
-            older = api.tasks(node, until=since, limit=1)
-            log_from = since if older else min((t["starttime"] for t in tasks), default=now)
+        older = len(tasks) < MAX_TASKS and api.tasks(node, until=since, limit=1)
+        if not older:
+            log_from = min((t["starttime"] for t in tasks), default=now)
+        elif first:
+            log_from = since
         with self.store.lock:
             usage = self.store.state["usage"]
             for t in tasks:
                 vmid, kind = str(t.get("id") or ""), t.get("type")
-                ok = str(t.get("status") or "OK").startswith(("OK", "WARNINGS", "RUNNING"))
-                if vmid.isdigit() and (kind in rules.CHANGE_TASKS or (kind in rules.START_TASKS and ok)):
+                if vmid.isdigit() and (kind in rules.CHANGE_TASKS
+                                       or (kind in rules.START_TASKS and rules.may_have_started(t.get("status")))):
                     usage[vmid] = max(usage.get(vmid, 0), t["starttime"])
             self.store.state["task_cursor"][node] = now
-            if first:
+            if log_from is not None:
                 self.store.state["log_from"][node] = log_from
         copies = tasks if first else tasks + api.tasks(node, typefilter="vzdump", since=int(now - 3 * 86400), limit=100)
         return any(t.get("type") == "vzdump" and (not t.get("endtime") or t["endtime"] > now - 120) for t in copies)
@@ -312,7 +347,7 @@ class Service:
         with self.store.lock:
             copy = rules.newest(self.copies, m["vmid"], m["name"])
             excluded, days = self.machine_settings(m["key"])
-            froms = list(self.store.state["log_from"].values())
+            froms = [*self.store.state["log_from"].values(), *self.store.state["away"].values()]
             d = rules.decide(excluded=excluded, running=m["running"], copy=copy,
                              last_used=self.store.state["usage"].get(str(m["vmid"])), config=m["config"],
                              log_from=max(froms) if froms else None, frequency_days=days, now=self.clock(), tz=self.tz)
@@ -541,6 +576,7 @@ class Service:
         return {**out, "deleted": deleted, "result": "correcto", "detail": "Copia hecha y comprobada."}
 
     def _request(self, cur: dict, storage: str) -> dict | None:
+        self.ensure_fresh()  # si falla, lo que sigue lo explica
         api = self.client()
         reference = self.clock()
         guest = next((r for r in api.resources() if r.get("type") in ("qemu", "lxc") and r["vmid"] == cur["vmid"]), None)
@@ -548,7 +584,7 @@ class Service:
             return {"result": "cancelada", "detail": "La máquina ya no existe en Proxmox."}
         name = guest.get("name") or rules.config_name({}, guest["type"], cur["vmid"])
         if name != cur["name"]:
-            return {"result": "cancelada", "detail": f"La máquina ahora se llama {name}. Se valorará en la próxima revisión."}
+            self._set(cur, name=name)  # se ha renombrado mientras esperaba: se copia con su nombre de ahora
         if not cur["manual"] and self.machine_settings(key_of(cur["vmid"], name))[0]:
             return {"result": "cancelada", "detail": "La máquina se ha excluido."}
         self._guard(cur["vmid"], name)
@@ -725,6 +761,9 @@ class Service:
 
     def clean_authorized(self) -> None:
         """Borra exactamente las copias antiguas que se han autorizado en el panel, y ninguna más."""
+        if not self.ensure_fresh():
+            self._clean_after = self.clock() + 300
+            return
         with self.store.lock:
             asked = self.store.state["to_delete"]
             groups: dict[str, set[str]] = {}
@@ -804,8 +843,8 @@ class Service:
     # --- Hilos ------------------------------------------------------------------------
 
     def monitor_once(self) -> None:
-        """Una vuelta de vigilancia. Solo revisa con datos recién leídos."""
-        if self.configured() and self.refresh() and self.review_due():
+        """Si toca la revisión programada, lee Proxmox y revisa. Si no toca, no lee nada."""
+        if self.configured() and self.review_due() and self.refresh(names=True):
             self.review()
 
     def work_once(self) -> bool:
@@ -815,7 +854,7 @@ class Service:
             cleaning = self.store.state["to_delete"] and self.clock() >= self._clean_after
         if not self.configured():
             return False
-        if not current and cleaning and self.refreshed_at:
+        if not current and cleaning:
             self.clean_authorized()
             return True
         current = current or self.take_job()
@@ -840,9 +879,7 @@ class Service:
         if now - self._last_prune >= 86400:
             self._last_prune = now
             self.store.prune_logs()
-        stale = self.refreshed_at is None or now - self.refreshed_at >= POLL_SECONDS
-        if (stale and now - self._last_try >= POLL_SECONDS / 5) or (self.configured() and self.review_due()
-                                                                    and now - self._last_try >= 60):
+        if now - self._last_try >= RETRY_READ_SECONDS and self.configured() and self.review_due():
             self._last_try = now
             self.monitor_once()
 
