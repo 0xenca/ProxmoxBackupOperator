@@ -42,7 +42,7 @@
 <form method="post" action="/ajustes/almacenamiento" class="stack">{{ csrf_field(csrf) }}
   <label>Almacenamiento de Proxmox <select name="storage" required>
     {% if not storages %}<option value="{{ settings.proxmox.storage }}">{{ settings.proxmox.storage or 'Prueba antes la conexión' }}</option>{% endif %}
-    {% for s in storages %}<option value="{{ s.storage }}"{{ ' selected' if s.storage == settings.proxmox.storage }}>{{ s.storage }} ({{ s.type }}{{ '' if s.active else ', no conectado' }})</option>{% endfor %}</select></label>
+    {% for s in storages %}<option value="{{ s.storage }}"{{ ' selected' if s.storage == settings.proxmox.storage }}>{{ s.storage }} ({{ s.type }}{{ '' if s.active else ', no conectado' }})</option>{% endfor %}</select><small>Salen todos los que tienes dados de alta en Proxmox y admiten copias, sean del tipo que sean. La app no se conecta a ellos: solo le dice a Proxmox cuál usar.</small></label>
   <button class="primary">Guardar almacenamiento</button>
 </form></section>
 

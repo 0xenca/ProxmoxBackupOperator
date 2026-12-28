@@ -28,6 +28,7 @@ class FakeProxmox:
         self.tasks: dict[str, dict] = {}
         self.calls: list[tuple[str, str, dict]] = []
         self.storage_active = True
+        self.storage_type, self.storage_shared = "cifs", 1
         self.fail_next: list[str] = []  # resultados con los que terminarán las próximas copias
         self.lose_response = False  # la copia se lanza, pero la respuesta se pierde
         self.hide_new = 0  # listados en los que la copia nueva aún no aparece
@@ -116,7 +117,7 @@ class FakeProxmox:
             if m:
                 return {**self.guests[int(m[2])]["config"], "digest": "x", "description": "nota"}
             if path == "/nodes/pve/storage":
-                return [{"storage": STORAGE, "type": "cifs", "shared": 1, "active": int(self.storage_active),
+                return [{"storage": STORAGE, "type": self.storage_type, "shared": self.storage_shared, "active": int(self.storage_active),
                          "content": "backup"}]
             base = f"/nodes/pve/storage/{STORAGE}/content"
             if path == base:

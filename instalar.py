@@ -277,7 +277,7 @@ def install(args) -> None:
 def uninstall(args) -> None:
     if os.geteuid() != 0:
         raise Stop("Ejecútalo como root.")
-    if not args.si and input("¿Quitar el gestor de copias? Las copias de la nube no se tocan. (si/no): ").strip().lower() not in ("si", "sí"):
+    if not args.si and input("¿Quitar el gestor de copias? Las copias que ya hay en Proxmox no se tocan. (si/no): ").strip().lower() not in ("si", "sí"):
         raise Stop("No se ha quitado nada.")
     subprocess.run(["systemctl", "disable", "--now", "pbo"], capture_output=True)
     UNIT.unlink(missing_ok=True)

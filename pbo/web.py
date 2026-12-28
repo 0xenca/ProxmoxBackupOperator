@@ -194,7 +194,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
     def review(request: Request, session=Depends(user), data=Depends(form)):
         def run():
             if not service.configured() or not service.refresh():
-                raise NotAllowed("No se puede revisar sin conexión con Proxmox y con la nube.")
+                raise NotAllowed("No se puede revisar sin conexión con Proxmox y con el almacenamiento.")
             service.review(session["user"])
         return act(request, session, "/", "revisar ahora", "", run, "Revisión hecha. El detalle está en el historial.")
 

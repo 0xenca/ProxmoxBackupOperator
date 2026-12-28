@@ -162,6 +162,17 @@ def test_protected_is_kept_apart(w):
     assert protected in w.of(100) and len(w.of(100)) == 2
 
 
+@pytest.mark.parametrize("kind, shared", [("dir", 0), ("nfs", 1), ("cifs", 1)])
+def test_any_storage_registered_in_proxmox(w, kind, shared):
+    w.pve.storage_type, w.pve.storage_shared = kind, shared
+    w.pve.guest(100, "a")
+    w.review(), w.work()
+    _used(w)
+    w.review(), w.work()
+    assert len(w.of(100)) == 1 and w.last()["result"] == "correcto"
+    assert {q["storage"] for m, p, q in w.pve.calls if m == "POST"} == {"nube"}
+
+
 def test_other_machines_are_never_touched(w):
     for v in (100, 101):
         w.pve.guest(v, "igual")

@@ -1,20 +1,20 @@
 # Guía del gestor de copias
 
-La app decide cuándo copiar cada máquina y se lo pide a Proxmox. Al instalarla queda en **modo simulación**: enseña lo que haría, pero no copia ni borra nada.
+La app decide cuándo copiar cada máquina y le pide a Proxmox que lance su backup en el almacenamiento que elijas. **No copia ni mueve archivos, ni se conecta a ese almacenamiento:** solo habla con Proxmox. Al instalarla queda en **modo simulación**: enseña lo que haría, pero no copia ni borra nada.
 
 > Hasta ahora solo se ha probado con un Proxmox de mentira. Empieza en simulación y sigue después con una sola máquina.
 
 ## 1. Crear el usuario en Proxmox
 
-En la consola de tu servidor Proxmox, cambia `NUBE` por el nombre de tu almacenamiento SMB y ejecuta:
+En la consola de tu servidor Proxmox, cambia `ALMACENAMIENTO` por el nombre que tiene en Proxmox el almacenamiento donde quieres las copias (lo ves en **Centro de datos, Almacenamiento**) y ejecuta:
 
 ```sh
 pveum role add CopiasMaquinas --privs "VM.Audit VM.Backup"
-pveum role add CopiasNube --privs "Datastore.Audit Datastore.AllocateSpace"
+pveum role add CopiasAlmacen --privs "Datastore.Audit Datastore.AllocateSpace"
 pveum role add CopiasNodos --privs "Sys.Audit"
 pveum user add copias@pve --comment "Gestor de copias"
 pveum acl modify /vms --users copias@pve --roles CopiasMaquinas
-pveum acl modify /storage/NUBE --users copias@pve --roles CopiasNube
+pveum acl modify /storage/ALMACENAMIENTO --users copias@pve --roles CopiasAlmacen
 pveum acl modify /nodes --users copias@pve --roles CopiasNodos
 pveum user token add copias@pve app --privsep 0
 ```
@@ -49,7 +49,7 @@ Entra en el panel y ve a **Ajustes**:
 
 1. **Conexión con Proxmox:** la IP del servidor, el puerto 8006, `copias@pve!app` y la clave del token. Guarda.
 2. **Huella del certificado:** compárala con la que enseña Proxmox en tu servidor, «Certificados». Si coincide, confírmala.
-3. **Probar conexión**, y después elige el almacenamiento de la nube.
+3. **Probar conexión**, y después elige el almacenamiento. Vale cualquiera que ya tengas dado de alta en Proxmox y admita copias. Solo salen los que el usuario puede ver, es decir, los del paso 1.
 4. **Horario y frecuencia:** de fábrica revisa todos los días a las 03:00 y copia cada 7 días las máquinas siempre encendidas.
 5. **Telegram** (opcional):
    - Habla con `@BotFather`, crea un bot con `/newbot` y copia su clave.
@@ -93,7 +93,7 @@ La app no borra sin permiso las copias que no hizo ella. En **Copias** verás la
 
 Cosas que conviene saber:
 
-- **Se conserva la última copia** de cada nombre e ID. La anterior se borra cuando la nueva ha terminado bien y aparece en la nube.
+- **Se conserva la última copia** de cada nombre e ID. La anterior se borra cuando la nueva ha terminado bien y aparece en el almacenamiento.
 - **Las protegidas van aparte.** No se borran nunca solas, y hacer una copia protegida no borra la normal. Proxmox permite 5 por máquina a este usuario, salvo que subas el límite en el almacenamiento.
 - **Si Proxmox termina con avisos** (`WARNINGS`), la app guarda las dos copias y te lo dice. La siguiente copia buena limpia las anteriores.
 - **Si cambias el nombre de una máquina**, cuenta como otra. Las copias con el nombre viejo solo se borran a mano.
@@ -110,7 +110,7 @@ pbo clave       # cambiar la contraseña si la has olvidado
 
 **Actualizar:** ejecuta el instalador nuevo igual que la primera vez. Conserva tus datos y, si la versión nueva no arranca, vuelve a la anterior.
 
-**Desinstalar:** `python3 /root/instalar-pbo.pyz --desinstalar`. No toca las copias de la nube.
+**Desinstalar:** `python3 /root/instalar-pbo.pyz --desinstalar`. No toca las copias que ya hay en Proxmox.
 
 ## 6. Restaurar una copia
 
@@ -118,7 +118,7 @@ Se hace desde Proxmox, así que funciona aunque la app no esté.
 
 ### Para probar, sin tocar la original
 
-1. En Proxmox, abre tu almacenamiento SMB y entra en **Copias de seguridad** (Backups).
+1. En Proxmox, abre el almacenamiento de las copias y entra en **Copias de seguridad** (Backups).
 2. Elige la copia y pulsa **Restaurar**.
 3. Escribe un **ID que no exista**, elige el disco local y marca **Único** (Unique) si aparece. No marques «Iniciar después de restaurar».
 4. Antes de encenderla, desconecta su red: en **Hardware**, tarjeta de red, marca **Desconectar**. En un contenedor está en **Red**.
@@ -137,11 +137,11 @@ Se hace desde Proxmox, así que funciona aunque la app no esté.
 | «Proxmox rechaza el token» | Está mal escrito, borrado o caducado. Crea otro y ponlo en Ajustes |
 | «El certificado de Proxmox no es el que confirmaste» | Proxmox lo renueva cada cierto tiempo. Compara la huella y confírmala otra vez |
 | «Le falta un permiso» | Repasa el paso 1, sobre todo el nombre del almacenamiento |
-| «El almacenamiento no está conectado» | Mira la nube en Proxmox. La app sigue sola cuando vuelva |
-| Un contenedor falla con «Permission denied» | Es un problema conocido de Proxmox con SMB. Añade `tmpdir: /var/tmp` a `/etc/vzdump.conf` en el servidor |
+| «El almacenamiento no está conectado» | Mira ese almacenamiento en Proxmox. La app sigue sola cuando vuelva |
+| Un contenedor falla con «Permission denied» | Le pasa a Proxmox con algunos almacenamientos de red (SMB o NFS), no a la app. Añade `tmpdir: /var/tmp` a `/etc/vzdump.conf` en el servidor |
 
 ## 8. Dónde están los datos
 
 En `/var/lib/pbo`, dentro del contenedor, en archivos JSON: `ajustes.json`, `claves.json`, `estado.json`, y un `historial` y una `auditoria` por mes, con un registro JSON en cada línea.
 
-Las claves están en un archivo que solo puede leer la app, pero sin cifrar. Quien entre como administrador en el contenedor, o abra una copia suya en tu nube, podría verlas.
+Las claves están en un archivo que solo puede leer la app, pero sin cifrar. Quien entre como administrador en el contenedor, o abra una copia de ese contenedor, podría verlas.

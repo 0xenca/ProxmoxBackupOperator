@@ -2,7 +2,7 @@
 {% block title %}Copias{% endblock %}
 {% block main %}
 <section class="head"><div><h1>Copias</h1>
-<p class="muted">Todas las que hay en «{{ settings.proxmox.storage or 'la nube' }}».</p></div></section>
+<p class="muted">Todas las que hay en «{{ settings.proxmox.storage or 'el almacenamiento' }}».</p></div></section>
 
 {% if deleting %}<p class="notice warn">Quedan {{ deleting }} copias autorizadas por borrar. Si alguna falla, se vuelve a intentar cada hora.</p>{% endif %}
 {% if pending %}

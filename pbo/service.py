@@ -17,7 +17,7 @@ log = logging.getLogger("pbo")
 POLL_SECONDS = 300
 CATCH_UP_SECONDS = 2 * 3600  # si la app estaba parada a la hora de revisar, aún lo hace dentro de este margen
 FIRST_LOG_DAYS = 90
-FILE_WAIT_SECONDS = 600  # lo que puede tardar la nube en enseñar una copia recién hecha
+FILE_WAIT_SECONDS = 600  # lo que puede tardar el almacenamiento en enseñar una copia recién hecha
 FORGET_SECONDS = 30 * 86400
 DELETE_TRIES = 5
 # Lo que hace falta para reconocer más tarde una copia que Proxmox ya ha hecho o está haciendo.
@@ -115,7 +115,7 @@ class Service:
                 self.notifier.send(f"⚠️ No puedo revisar tus máquinas: {error}")
         elif before["ok"] is False:
             self.store.history.add({"kind": "conexión", "result": "correcto", "detail": "Conexión recuperada"})
-            self.notifier.send("✅ Vuelvo a tener conexión con Proxmox y con la nube.")
+            self.notifier.send("✅ Vuelvo a tener conexión con Proxmox y con el almacenamiento.")
 
     def _refresh(self) -> None:
         api = self.client()
@@ -126,7 +126,7 @@ class Service:
             raise ProxmoxError("Proxmox no enseña ningún servidor encendido. ¿Le falta el permiso Sys.Audit al usuario?")
         guests = [r for r in resources if r.get("type") in ("qemu", "lxc")]
 
-        # Primero el uso: hay que apuntarlo aunque la nube no esté conectada.
+        # Primero el uso: hay que apuntarlo aunque el almacenamiento no esté conectado.
         # Mientras se copia una máquina apagada, y unos segundos después, Proxmox la enseña como encendida.
         copied_lately = any([self._read_tasks(api, node, started) for node in nodes])
         for g in guests:
@@ -217,7 +217,7 @@ class Service:
     def _learn_copies(self, api: Proxmox, copies: list[dict]) -> None:
         """Averigua de quién es cada copia que no hizo la app, leyendo lo que guardan la copia y Proxmox."""
         with self.store.lock:
-            # Una copia que falta puede ser un fallo pasajero de la nube: solo se olvida al cabo de un mes.
+            # Una copia que falta puede ser un fallo pasajero del almacenamiento: solo se olvida al cabo de un mes.
             known = self.store.state["copies"]
             present = {c["volid"] for c in copies}
             now = self.clock()
@@ -239,7 +239,7 @@ class Service:
                 unreachable += e.status is None
                 config = {}
             if config:
-                kind = "lxc" if "vzdump-lxc-" in c["volid"] else "qemu"
+                kind = "lxc" if "vzdump-lxc-" in c["volid"] or ":backup/ct/" in c["volid"] else "qemu"
                 info.update(name=rules.config_name(config, kind, c["vmid"]), config_hash=rules.config_hash(config),
                             running=self._was_running(api, c))
             else:
@@ -446,7 +446,7 @@ class Service:
                 raise ProxmoxError(f"La copia ha fallado en Proxmox: {status}")
         if copy is None:
             if cur["upid"] and not retrying:
-                raise ProxmoxError("Proxmox dice que terminó, pero la copia no aparece en la nube")
+                raise ProxmoxError("Proxmox dice que terminó, pero la copia no aparece en el almacenamiento")
             self._set(cur, **{k: None for k in TRACE})
             with self.store.lock:
                 storage = self.store.settings["proxmox"]["storage"]
@@ -460,7 +460,7 @@ class Service:
                 raise ProxmoxError(f"La copia ha fallado en Proxmox: {status}")
             copy = self._find_new_copy(cur, storage, FILE_WAIT_SECONDS)
             if copy is None:
-                raise ProxmoxError("Proxmox dice que terminó, pero la copia no aparece en la nube")
+                raise ProxmoxError("Proxmox dice que terminó, pero la copia no aparece en el almacenamiento")
         return self._record(cur, copy, status)
 
     @staticmethod
@@ -548,7 +548,7 @@ class Service:
         return None
 
     def _find_new_copy(self, cur: dict, storage: str, wait: float) -> dict | None:
-        """Busca el archivo que ha dejado la tarea. Ni un corte breve ni una nube lenta dan la copia por perdida."""
+        """Busca el archivo que ha dejado la tarea. Ni un corte breve ni un almacenamiento lento dan la copia por perdida."""
         limit = self.clock() + wait
         while not self.stop.is_set():
             try:
@@ -597,7 +597,7 @@ class Service:
                 return deleted, problems + [str(e)]
             keep = next((c for c in copies if c["volid"] == keep_volid), None)
             if keep is None:
-                return deleted, problems + ["la copia nueva ya no aparece en la nube"]
+                return deleted, problems + ["la copia nueva ya no aparece en el almacenamiento"]
             todo = [c for c in rules.superseded(copies, keep) 
                     if self._may_delete(c) and c["volid"] not in failed and (only is None or c["volid"] in only)]
             if not todo:
@@ -622,7 +622,7 @@ class Service:
     def copy_by_volid(self, volid: str) -> dict:
         c = next((c for c in self.copies if c["volid"] == volid), None)
         if c is None:
-            raise NotAllowed("Esa copia ya no aparece en la nube.")
+            raise NotAllowed("Esa copia ya no aparece en el almacenamiento.")
         return c
 
     def _panel_guard(self, c: dict) -> None:
