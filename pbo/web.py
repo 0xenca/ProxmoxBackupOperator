@@ -23,7 +23,7 @@ HERE = Path(__file__).parent
 COOKIE = "pbo_session"
 API_USER, API_TOKEN = "copias@pve", "app"
 SETTING_NAMES = {
-    "mode": "modo", "test_machines": "máquinas de prueba", "keep_previous": "copias anteriores que se guardan",
+    "mode": "modo", "speed_limit": "límite de velocidad en MB/s", "test_machines": "máquinas de prueba", "keep_previous": "copias anteriores que se guardan",
     "manage_external": "borrar también las que no hizo la app", "frequency_days": "frecuencia general en días",
     "retry_minutes": "minutos entre reintentos", "proxmox.host": "dirección de Proxmox", "proxmox.port": "puerto de Proxmox",
     "proxmox.token_id": "identificador del token", "proxmox.tls": "tipo de certificado", "proxmox.storage": "almacenamiento",
@@ -213,7 +213,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
                              "acts": service.may_act(m["vmid"], m["name"]),
                              "copying": (store.state["current"] or {}).get("vmid") == m["vmid"]})
         acting = [r["name"] for r in rows if r["acts"] and r["decision"].action == rules.COPY]
-        return page(request, "maquinas.html", session, rows=rows, acting=acting, next_review=service.next_review(),
+        return page(request, "maquinas.html", session, rows=rows, acting=acting, unlimited=service.unlimited_nodes(), next_review=service.next_review(),
                     recent=store.history.last(8), tab="maquinas")
 
     @app.get("/estado")
@@ -400,6 +400,8 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
                 offered = f"error: {e}"
         return page(request, "ajustes.html", session, has=has, offered=offered,
                     pinned=proxmox.fingerprint(pem) if pem else None, storages=service.storages,
+                    speed=service.speed, limit_kib=service.limit_kib(), unlimited=service.unlimited_nodes(),
+                    speed_commands=speed_commands(service.limit_kib(), p["token_id"].split("!")[0] or API_USER),
                     machines=service.machines, timezones=sorted(available_timezones()), tab="ajustes")
 
     def save(request, session, section: str, change) -> RedirectResponse:
@@ -540,6 +542,17 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
             store.save_state()
         return save(request, session, "horario, frecuencia y reintentos", change)
 
+    @app.post("/ajustes/velocidad")
+    def set_speed(request: Request, session=Depends(user), data=Depends(form)):
+        def change(s, k):
+            raw = text(data, "speed_limit").replace(",", ".") or "0"
+            if not re.fullmatch(r"\d{1,5}(\.\d{1,2})?", raw) or float(raw) > 10000:
+                raise NotAllowed("El límite es un número de MB/s entre 0 y 10000. 0 es sin límite.")
+            s["speed_limit"] = float(raw) if float(raw) % 1 else int(float(raw))
+        response = save(request, session, "velocidad de las copias", change)
+        service.refresh_speed()
+        return response
+
     @app.post("/ajustes/conservar")
     def set_retention(request: Request, session=Depends(user), data=Depends(form)):
         def change(s, k):
@@ -628,6 +641,14 @@ def setup_commands(storage: str) -> str:
         f"pveum acl modify /nodes --users {API_USER} --roles CopiasNodos",
         f"pveum user token add {API_USER} {API_TOKEN} --privsep 0",
     ])
+
+
+def speed_commands(limit_kib: int, user_id: str) -> dict[str, str]:
+    """Las dos formas de que Proxmox respete el límite: en el propio servidor, o dando permiso a la app."""
+    clean = "touch /etc/vzdump.conf; sed -i -e '/^bwlimit:/d' -e '$a\\' /etc/vzdump.conf"
+    return {"server": clean + (f"; echo 'bwlimit: {limit_kib}' >> /etc/vzdump.conf" if limit_kib else ""),
+            "permission": 'pveum role add CopiasLimite --privs "Sys.Modify"\n'
+                          f"pveum acl modify / --users {user_id} --roles CopiasLimite --propagate 0"}
 
 
 def text(data, name: str) -> str:

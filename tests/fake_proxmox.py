@@ -30,6 +30,8 @@ class FakeProxmox:
         self.storage_active = True
         self.privs = {"/vms": ["VM.Audit", "VM.Backup"], "/nodes": ["Sys.Audit"],
                       f"/storage/{STORAGE}": ["Datastore.Audit", "Datastore.AllocateSpace"]}
+        self.bwlimit = None  # el de /etc/vzdump.conf
+        self.refuse_limit = False  # rechaza el límite aunque diga que hay permiso
         self.storage_type, self.storage_shared = "cifs", 1
         self.fail_next: list[str] = []  # resultados con los que terminarán las próximas copias
         self.lose_response = False  # la copia se lanza, pero la respuesta se pierde
@@ -141,7 +143,11 @@ class FakeProxmox:
                 if c is None:
                     raise ApiError(500, "unable to extract configuration")
                 return "#nota\n" + "\n".join(f"{k}: {v}" for k, v in c.items()) + "\n[antes]\ncores: 99\n"
+            if path == "/nodes/pve/vzdump/defaults":
+                return {"mode": "snapshot", **({"bwlimit": self.bwlimit} if self.bwlimit else {})}
             if path == "/nodes/pve/vzdump":
+                if "bwlimit" in q and (self.refuse_limit or "Sys.Modify" not in self.privs.get("/", [])):
+                    raise ApiError(403, "Permission check failed (/, Sys.Modify)")
                 return self._vzdump(q)
             if path == "/nodes/pve/tasks":
                 out = [t for t in self.tasks.values()

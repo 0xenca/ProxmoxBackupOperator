@@ -120,6 +120,10 @@ class Proxmox:
     def backups(self, node: str, storage: str) -> list[dict]:
         return self._get(f"/nodes/{node}/storage/{quote(storage)}/content", content="backup") or []
 
+    def default_limit(self, node: str) -> int:
+        """Límite de velocidad que ese servidor pone a todas las copias (/etc/vzdump.conf), en KiB/s. 0 es ninguno."""
+        return int((self._get(f"/nodes/{node}/vzdump/defaults") or {}).get("bwlimit") or 0)
+
     def backup_config(self, node: str, volid: str) -> str:
         return self._get(f"/nodes/{node}/vzdump/extractconfig", _timeout=60, volume=volid) or ""
 
@@ -140,7 +144,7 @@ class Proxmox:
 
     # --- Escritura: todas pasan por el guardián ----------------------------
 
-    def start_backup(self, node: str, vmid: int, name: str, storage: str, protected: bool) -> str:
+    def start_backup(self, node: str, vmid: int, name: str, storage: str, protected: bool, limit_kib: int = 0) -> str:
         self.guard(vmid, name)
         data = {
             "vmid": vmid, "storage": storage, "mode": "snapshot", "compress": "zstd",
@@ -150,6 +154,8 @@ class Proxmox:
         }
         if protected:
             data["protected"] = 1
+        if limit_kib:
+            data["bwlimit"] = limit_kib
         return self._call("POST", f"/nodes/{node}/vzdump", data=data)
 
     def delete_backup(self, node: str, storage: str, volid: str, vmid: int, name: str) -> str | None:

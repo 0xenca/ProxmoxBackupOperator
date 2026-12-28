@@ -105,6 +105,7 @@ Cosas que conviene saber:
 - **Si Proxmox termina con avisos** (`WARNINGS`), la app guarda las dos copias y te lo dice. La siguiente copia buena limpia las anteriores.
 - **Si cambias el nombre de una máquina**, cuenta como otra. Las copias con el nombre viejo solo se borran a mano.
 - **Cuándo empieza una copia.** Solo en la revisión programada, en un reintento, o si pulsas «Revisar y copiar ahora» o «Copiar ahora». Las copias van en cola, de una en una, así que la última puede empezar bastante después. Si excluyes una máquina, sale de la cola la copia automática que esperaba.
+- **Límite de velocidad.** Se pone en Ajustes, «Velocidad de las copias». Proxmox no deja que el usuario de la app lo aplique, así que el panel te da la orden para ponerlo en el servidor y comprueba si ya se cumple. Mientras no se cumpla, las copias se hacen sin límite.
 - **Ante la duda, copia.** Si faltan registros para saber si una máquina se ha usado, hace la copia.
 - **¿Por qué quiere copiarla?** En Máquinas, abre «Opciones»: verás el último uso que consta y qué opción de la configuración es distinta de la que guarda la copia.
 

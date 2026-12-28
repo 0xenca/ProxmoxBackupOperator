@@ -2,7 +2,6 @@
 {% block title %}Conectar con Proxmox{% endblock %}
 {% macro state(n) %}{{ 'done' if step > n else 'now' if step == n else 'later' }}{% endmacro %}
 {% macro head(n, title) %}<div class="title"><span class="step-n" aria-hidden="true">{{ '✓' if step > n else n }}</span><h2>{{ title }}</h2></div>{% endmacro %}
-{% macro code(id, text, rows) %}<textarea class="code" id="{{ id }}" rows="{{ rows }}" readonly spellcheck="false" aria-label="Órdenes para Proxmox">{{ text }}</textarea><div><button type="button" data-copy="{{ id }}">Copiar</button></div>{% endmacro %}
 {% block main %}
 <section class="head"><h1>Conectar con Proxmox</h1><span class="muted">Crea un usuario solo para esta app, con los permisos justos, y dalo de alta aquí.</span></section>
 

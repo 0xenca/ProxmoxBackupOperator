@@ -135,6 +135,7 @@ DEFAULT_SETTINGS = {
     "manage_external": False,  # permiso general para borrar copias que no hizo la app
     "proxmox": {"host": "", "port": 8006, "token_id": "", "tls": "huella", "cert_pem": "", "storage": ""},
     "schedule": {"time": "03:00", "weekdays": [0, 1, 2, 3, 4, 5, 6], "timezone": ""},
+    "speed_limit": 0,  # MB/s de cada copia; 0 es sin límite
     "frequency_days": 7,
     "machines": {},  # "ID/nombre": {"excluded": bool, "frequency_days": int | None}
     "retry_minutes": [15, 60, 240],

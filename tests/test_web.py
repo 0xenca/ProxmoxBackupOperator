@@ -189,6 +189,18 @@ def test_audit_names_the_machine_and_the_cause(site, w):
     assert "excluida: no → sí; frecuencia: la general → 3 días" in page
 
 
+def test_speed_limit_page(site, w):
+    login(site)
+    for bad in ("-1", "x", "10001", "1.234"):
+        assert 'role="alert"' in post(site, "/ajustes/velocidad", speed_limit=bad).text
+    page = post(site, "/ajustes/velocidad", speed_limit="12,5").text
+    assert w.store.settings["speed_limit"] == 12.5
+    assert "Aún no se aplica en pve" in page and "bwlimit: 12800" in page
+    w.pve.bwlimit = 12800
+    assert "lo hace el propio Proxmox, con 12.5 MB/s en pve" in post(site, "/ajustes/velocidad", speed_limit="12.5").text
+    assert "Proxmox tiene uno puesto" in post(site, "/ajustes/velocidad", speed_limit="0").text
+
+
 def test_how_many_previous_copies_to_keep(site, w):
     login(site)
     for bad in ("", "-1", "x", "101"):

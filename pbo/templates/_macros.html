@@ -1,3 +1,4 @@
 {% macro csrf_field(csrf) %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
 {% macro badge(result) %}<span class="badge {{ {'correcto':'good','aviso':'warn','error':'bad','rechazado':'bad'}.get(result, '') }}">{{ result }}</span>{% endmacro %}
+{% macro code(id, text, rows) %}<textarea class="code" id="{{ id }}" rows="{{ rows }}" readonly spellcheck="false" aria-label="Órdenes para Proxmox">{{ text }}</textarea><div><button type="button" data-copy="{{ id }}">Copiar</button></div>{% endmacro %}
 {% macro event_name(e) %}{{ {'copia':'Copia','limpieza':'Limpieza'}.get(e.kind, e.kind|capitalize) }}{% endmacro %}

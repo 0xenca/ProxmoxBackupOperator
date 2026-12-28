@@ -8,6 +8,7 @@
   <span><strong>{{ rows|selectattr('running')|list|length }}</strong> encendidas</span>
   <span class="muted">Próxima revisión: {{ next_review|when }}</span>
   <span class="muted">Datos leídos: {{ refreshed_at|when }}</span>
+  {% if unlimited %}<a href="/ajustes#velocidad" class="badge warn">Límite de velocidad sin aplicar</a>{% endif %}
   <div class="actions">
     <form method="post" action="/actualizar">{{ csrf_field(csrf) }}<button>Actualizar</button></form>
     {% if acting %}<details class="pop go"><summary>Revisar y copiar ahora</summary>
