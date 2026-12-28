@@ -786,3 +786,26 @@ def test_real_threads(w):
         done.wait(0.1)
     w.service.close()
     assert sorted(b["vmid"] for b in w.pve.backups.values()) == [100, 101, 102, 103]
+
+
+def test_name_that_could_not_be_read_is_asked_again(w):
+    w.pve.guest(100, "a")
+    old = w.pve.backup(100, 2)
+    w.pve.break_paths = ["extractconfig"]
+    w.service.refresh()
+    c = w.service.copy_by_volid(old)
+    assert c["name"] is None and "No hay conexión" in c["problem"]
+    w.pve.break_paths = []
+    w.service.refresh()
+    assert w.service.copy_by_volid(old)["name"] is None, "espera un poco antes de insistir"
+    w.service.refresh(names=True)
+    assert w.service.copy_by_volid(old)["name"] == "a"
+
+
+def test_old_logs_are_removed_every_day(w):
+    done = []
+    w.store.prune_logs = lambda: done.append(1)
+    w.service._monitor_step()
+    w.clock.advance(DAY)
+    w.service._monitor_step(), w.service._monitor_step()
+    assert done == [1]

@@ -1,9 +1,11 @@
 import re
+from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
 
 from fake_proxmox import TOKEN
+from pbo import stats
 from pbo.auth import hash_password
 from pbo.web import create_app
 
@@ -187,6 +189,68 @@ def test_audit_names_the_machine_and_the_cause(site, w):
     page = site.get("/auditoria").text
     assert page.count("<strong>contabilidad</strong>") == 7
     assert "excluida: no → sí; frecuencia: la general → 3 días" in page
+
+
+def test_old_audit_entries_read_in_plain_words(site, w):
+    login(site)
+    w.store.audit("admin", "cambiar ajustes", "modo", detail="mode: simulacion → prueba; test_machines: [] → ['118/w11', '119/b']")
+    w.store.audit("admin", "cambiar ajustes", "x", detail="manage_external: False → True; proxmox.storage:  → nube")
+    page = site.get("/auditoria").text
+    assert "máquinas de prueba: nada → 118/w11, 119/b" in page
+    assert "borrar también las que no hizo la app: no → sí" in page and "test_machines" not in page
+
+
+def test_filters_search_everything_kept(site, w):
+    login(site)
+    w.store.audit("admin", "acción rara", "118", "error", "Falló el Túnel", vmid=118, name="w11-plantilla")
+    for i in range(250):
+        w.store.audit("admin", "otra")
+    assert "Acción rara" not in site.get("/auditoria").text
+    for q in ("detalle=tunel", "maquina=118", "accion=RARA", "resultado=error"):
+        page = site.get("/auditoria?" + q).text
+        assert "Acción rara" in page and "Filtro: 1 de" in page and ">Otra<" not in page, q
+    assert "Nada coincide" in site.get("/auditoria?detalle=zzz").text
+    assert "<b>" not in site.get("/auditoria?detalle=%22%3E%3Cb%3E").text
+    w.store.history.add({"kind": "copia", "vmid": 118, "name": "w11-plantilla", "result": "correcto", "detail": "x",
+                         "started": 1, "ended": 2, "size": 5})
+    assert "w11-plantilla" in site.get("/historial?que=118").text
+    assert "w11-plantilla" in site.get("/historial?que=copia+de+w11").text
+    assert "Nada coincide" in site.get("/historial?que=119").text
+
+
+def test_analytics(site, w):
+    login(site)
+    assert "aún no ha hecho ninguna copia" in site.get("/analiticas").text
+    now = w.clock()
+    base = {"kind": "copia", "vmid": 100, "name": "a", "detail": "", "started": 0, "ended": 100}
+    entries = [{**base, "ts": now, "result": "correcto", "size": 30e9}, {**base, "ts": now, "result": "error"},
+               {**base, "ts": now, "result": "cancelada"},
+               {**base, "ts": now - 86400, "result": "aviso", "size": 20e9},
+               {**base, "ts": now - 40 * 86400, "result": "correcto", "size": 1e9}]
+    s = stats.summary(entries, {}, now, w.service.tz)
+    assert len(s["days"]) == 30 and s["days"][-1]["size"] == 30e9 and s["days"][-2]["size"] == 20e9
+    m = s["machines"][0]
+    assert (m["done"], m["failed"], m["size"], m["change"], m["mean"]) == (2, 1, 50e9, 50, 100)
+    for i in range(35):
+        w.store.note_space(f"2020-01-{i:02}", 1, 1, stats.last_days(now, w.service.tz))
+    assert not any(d.startswith("2020") for d in w.store.space["days"])
+
+
+def test_long_logs_are_paged(site, w):
+    login(site)
+    for i in range(205):
+        w.store.audit("admin", f"acción{i:03}")
+    first, second = site.get("/auditoria").text, site.get("/auditoria?pagina=2").text
+    assert "Acción204" in first and "Acción000" not in first and "Más antiguos" in first
+    assert "Acción000" in second and "Más antiguos" not in second and "Más recientes" in second
+    assert site.get("/auditoria?pagina=x").status_code == 200
+
+
+def test_the_panel_has_no_colours():
+    css = (Path(__file__).parent.parent / "pbo/static/estilo.css").read_text()
+    for c in re.findall(r"#([0-9a-fA-F]{3,6})\b", css):
+        c = c if len(c) == 6 else "".join(x * 2 for x in c)
+        assert c[:2] == c[2:4] == c[4:], c
 
 
 def test_how_many_previous_copies_to_keep(site, w):

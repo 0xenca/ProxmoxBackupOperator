@@ -105,6 +105,14 @@ class Decision:
     reason: str
 
 
+def short(ts: float, tz: ZoneInfo) -> str:
+    return datetime.fromtimestamp(ts, tz).strftime("%d/%m/%y %H:%M")
+
+
+def days_text(n: int) -> str:
+    return "1 día" if n == 1 else f"{n} días"
+
+
 def when(ts: float, tz: ZoneInfo) -> str:
     return datetime.fromtimestamp(ts, tz).strftime("%d/%m/%Y a las %H:%M")
 
@@ -117,15 +125,15 @@ def decide(*, excluded: bool, running: bool, copy: dict | None, last_used: float
         return Decision(SKIP, "Está excluida.")
     if copy is None:
         return Decision(COPY, "No tiene ninguna copia con este nombre e ID.")
-    last = when(copy["time"], tz)
+    last = short(copy["time"], tz)
     if running:
         # Se cuentan días de calendario: la cola hace que las copias no empiecen siempre a la misma hora.
         # Si la cola la retrasó hasta pasada la medianoche, cuenta el día de la revisión que la pidió.
         day = date.fromisoformat(copy["day"]) if copy.get("day") else datetime.fromtimestamp(copy["time"], tz).date()
         days = (datetime.fromtimestamp(now, tz).date() - day).days
         if days >= frequency_days:
-            return Decision(COPY, f"Está encendida y le toca: última copia el {last}, frecuencia de {frequency_days} días.")
-        return Decision(WAIT, f"Está encendida y aún no le toca: última copia el {last}, frecuencia de {frequency_days} días.")
+            return Decision(COPY, f"Está encendida y le toca: última copia el {last}, frecuencia de {days_text(frequency_days)}.")
+        return Decision(WAIT, f"Está encendida y aún no le toca: última copia el {last}, frecuencia de {days_text(frequency_days)}.")
     if last_used and last_used > copy["time"]:
         return Decision(COPY, f"Se ha usado después de su última copia: estaba encendida el {when(last_used, tz)}.")
     if copy.get("running"):
@@ -138,7 +146,7 @@ def decide(*, excluded: bool, running: bool, copy: dict | None, last_used: float
         return Decision(COPY, "Ante la duda: no hay registros para asegurar que no se ha usado desde su última copia.")
     if not copy.get("config") or not config:
         return Decision(COPY, "Ante la duda: no se puede comparar su configuración con la de la última copia.")
-    return Decision(SKIP, f"Está apagada y no se ha usado ni ha cambiado desde su última copia, del {last}.")
+    return Decision(SKIP, f"Está apagada, sin uso ni cambios desde su última copia, del {last}.")
 
 
 def replacement(copies: list[dict], vmid: int, name: str) -> dict | None:

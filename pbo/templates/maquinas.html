@@ -17,29 +17,17 @@
   </div>
 </section>
 
-{% if current or queue %}
-<section class="card queue"><h2>Cola</h2>
-  {% if current %}<div><strong>{{ current.name }}</strong> <span class="badge run">copiando</span>
-    <span class="muted">desde el {{ current.started|when }}, intento {{ current.attempt + 1 }}</span>
-    {% if current.upid %}<details class="pop"><summary>Cancelar</summary>
-      <form method="post" action="/cancelar" class="stack">{{ csrf_field(csrf) }}<input type="hidden" name="label" value="{{ current.vmid }}/{{ current.name }}">
-        <p>Se pierde esta copia. La anterior se conserva.</p><button class="danger">Sí, cancelar</button></form></details>{% endif %}</div>{% endif %}
-  {% for j in queue %}<div><strong>{{ j.name }}</strong> <span class="badge">{{ 'reintento ' ~ j.attempt if j.attempt else 'en espera' }}</span>
-    {% if j.not_before %}<span class="muted">no antes del {{ j.not_before|when }}</span>{% endif %}
-    <form method="post" action="/cola/{{ j.id }}/quitar">{{ csrf_field(csrf) }}<input type="hidden" name="label" value="{{ j.vmid }}/{{ j.name }}"><button class="link">Quitar</button></form></div>{% endfor %}
-</section>
-{% endif %}
-
+<div class="cols">
 {% if rows %}
 <section class="table"><table data-filter="maquinas">
-<thead><tr><th data-f="text">ID</th><th data-f="text">Máquina</th><th data-f="list">Estado</th><th data-f="list">Decisión</th><th data-f="text">Motivo</th><th data-f="text">Última copia</th><th class="opt">Tamaño</th><th class="opt" data-f="list">Tipo</th><th class="opt" data-f="list">Servidor</th><th></th></tr></thead>
+<thead><tr><th data-f="text">ID</th><th data-f="text">Máquina</th><th data-f="list">Estado</th><th data-f="list">Decisión</th><th data-f="text" class="why">Motivo</th><th data-f="text">Última copia</th><th class="opt">Tamaño</th><th class="opt" data-f="list">Tipo</th><th class="opt" data-f="list">Servidor</th><th></th></tr></thead>
 {% for m in rows %}
 <tbody>
 <tr>
   <td class="num muted">{{ m.vmid }}</td>
   <td class="name">{{ m.name }}</td>
   <td class="num"><span class="dot {{ 'on' if m.running }}"></span><span class="word">{{ 'encendida' if m.running else 'apagada' }}</span></td>
-  <td>{% if m.copying %}<span class="badge run">copiando</span>{% else %}<span class="badge {{ {'copiar':'run','no':'good','esperar':'warn'}[m.decision.action] if not m.excluded }}">{{ 'Excluida' if m.excluded else {'copiar':'Se copiará' if m.acts else 'Se copiaría','no':'Al día','esperar':'Espera'}[m.decision.action] }}</span>{% endif %}</td>
+  <td>{% if m.copying %}<span class="badge busy">copiando</span>{% else %}<span class="badge {{ {'copiar':'run','no':'good','esperar':'wait'}[m.decision.action] if not m.excluded else 'off' }}">{{ 'Excluida' if m.excluded else {'copiar':'Se copiará' if m.acts else 'Se copiaría','no':'Al día','esperar':'Espera'}[m.decision.action] }}</span>{% endif %}</td>
   <td class="full">{{ m.decision.reason }}{% if m.error %} <span class="badge bad">{{ m.error }}</span>{% endif %}</td>
   <td class="date">{% if m.last_copy %}{{ m.last_copy.time|short }}{% if m.last_copy.protected %} <span class="badge good">protegida</span>{% endif %}{% else %}<span class="muted">sin copias</span>{% endif %}</td>
   <td class="num opt">{{ m.last_copy.size|size if m.last_copy }}</td>
@@ -67,9 +55,22 @@
 {% endfor %}
 </table></section>
 {% elif configured %}<p class="notice warn">Todavía no hay máquinas. Pulsa «Actualizar».</p>{% endif %}
-
-{% if recent %}
-<section class="table"><h2>Última actividad</h2><table><tbody>
-{% for e in recent %}<tr><td class="date muted">{{ e.ts|short }}</td><td class="name">{{ event_name(e) }}{% if e.name %} de {{ e.name }}{% endif %}</td><td>{{ badge(e.result) }}</td><td class="full">{{ e.detail }}</td></tr>{% endfor %}
-</tbody></table></section>{% endif %}
+{% if queue or current or recent %}<aside><div>
+{% if current or queue %}
+<section class="card queue"><h2>Cola</h2>
+  {% if current %}<div><strong>{{ current.name }}</strong> <span class="badge busy">copiando</span>
+    <span class="muted">desde el {{ current.started|when }}, intento {{ current.attempt + 1 }}</span>
+    {% if current.upid %}<details class="pop"><summary>Cancelar</summary>
+      <form method="post" action="/cancelar" class="stack">{{ csrf_field(csrf) }}<input type="hidden" name="label" value="{{ current.vmid }}/{{ current.name }}">
+        <p>Se pierde esta copia. La anterior se conserva.</p><button class="danger">Sí, cancelar</button></form></details>{% endif %}</div>{% endif %}
+  {% for j in queue %}<div><strong>{{ j.name }}</strong> <span class="badge">{{ 'reintento ' ~ j.attempt if j.attempt else 'en espera' }}</span>
+    {% if j.not_before %}<span class="muted">no antes del {{ j.not_before|when }}</span>{% endif %}
+    <form method="post" action="/cola/{{ j.id }}/quitar">{{ csrf_field(csrf) }}<input type="hidden" name="label" value="{{ j.vmid }}/{{ j.name }}"><button class="link">Quitar</button></form></div>{% endfor %}
+</section>
+{% endif %}
+{% if recent %}<section class="table activity"><h2>Última actividad</h2><ol>
+{% for e in recent %}<li><span class="date muted">{{ e.ts|short }}</span> {{ badge(e.result) }} <strong>{{ event_name(e) }}{% if e.name %} de {{ e.name }}{% endif %}</strong><br><span class="muted">{{ e.detail }}</span></li>{% endfor %}
+</ol></section>{% endif %}
+</div></aside>{% endif %}
+</div>
 {% endblock %}

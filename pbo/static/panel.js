@@ -27,12 +27,56 @@ for (const button of document.querySelectorAll("button[data-copy]")) {
 }
 
 // Abre y cierra la fila de detalle que hay debajo de cada fila de una tabla.
-for (const button of document.querySelectorAll("button[data-more]")) {
-  button.addEventListener("click", () => {
-    const row = document.getElementById(button.dataset.more);
-    row.hidden = !row.hidden;
-    button.setAttribute("aria-expanded", String(!row.hidden));
-  });
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-more]");
+  if (!button) return;
+  const row = document.getElementById(button.dataset.more);
+  row.hidden = !row.hidden;
+  button.setAttribute("aria-expanded", String(!row.hidden));
+});
+
+// Historial y auditoría: el filtro lo aplica el servidor a todo lo guardado, y aquí solo se cambia la tabla.
+const search = document.getElementById("buscar");
+if (search) {
+  let wait, asked = 0;
+  const load = async () => {
+    const mine = ++asked, query = new URLSearchParams([...new FormData(search)].filter(([, v]) => v.trim()));
+    const url = search.action + (query.size ? "?" + query : "");
+    try {
+      const r = await fetch(url);
+      if (mine !== asked) return;
+      if (!r.ok || r.redirected) return location.assign(url);
+      const next = new DOMParser().parseFromString(await r.text(), "text/html");
+      if (mine !== asked) return;
+      const body = (doc) => [...doc.getElementById("resultados").parentElement.querySelectorAll("tbody, p")];
+      const fresh = body(next);
+      body(document).forEach((x) => x.remove());
+      for (const x of fresh) (x.tagName === "P" ? document.getElementById("resultados").parentElement : document.getElementById("resultados")).append(x);
+      for (const id of ["cuenta", "paginas"]) document.getElementById(id).replaceWith(next.getElementById(id));
+      history.replaceState(null, "", url);
+    } catch { location.assign(url); }
+  };
+  for (const field of search.elements) {
+    if (field.matches("input:not([type=hidden]), select")) field.addEventListener("input", () => { clearTimeout(wait); wait = setTimeout(load, 250); });
+  }
+  search.addEventListener("submit", (event) => { event.preventDefault(); clearTimeout(wait); load(); });
+}
+
+// El botón dice cuántas copias marcadas borraría.
+const surplus = document.querySelector("#sobran button");
+function countMarked() {
+  if (surplus) surplus.textContent = `Borrar las marcadas (${document.querySelectorAll("input[form=sobran]:checked").length})`;
+}
+document.addEventListener("change", countMarked);
+countMarked();
+
+// Gráficos: al pasar por un día se lee su valor en la cabecera.
+for (const chart of document.querySelectorAll(".chart")) {
+  const tip = chart.querySelector("[data-tip]"), clear = () => { tip.textContent = tip.dataset.tip; };
+  for (const day of chart.querySelectorAll("[data-value]")) {
+    day.addEventListener("pointerenter", () => { tip.textContent = day.dataset.value; });
+  }
+  chart.querySelector("svg").addEventListener("pointerleave", clear);
 }
 
 // Filtros en las cabeceras: `data-f="text"` busca y `data-f="list"` elige uno de los valores que hay en la columna.
@@ -52,7 +96,7 @@ for (const table of document.querySelectorAll("table[data-filter]")) {
     field.setAttribute("aria-label", "Filtrar por " + head.textContent);
     if (list) {
       field.add(new Option(matchMedia("(max-width: 760px)").matches ? head.textContent : "todo", ""));
-      for (const v of [...new Set(bodies.map((b) => value(b, i)))].sort()) field.add(new Option(v, v));
+      for (const v of [...new Set(bodies.map((b) => value(b, i)))].filter(Boolean).sort()) field.add(new Option(v, v));
     } else field.placeholder = head.textContent;
     field.value = saved[head.textContent] ?? "";
     if (field.selectedIndex === -1) field.value = "";
@@ -70,12 +114,40 @@ for (const table of document.querySelectorAll("table[data-filter]")) {
     for (const body of bodies) {
       const ok = on.every(({ field, i, list }) => list ? value(body, i) === field.value : plain(value(body, i)).includes(plain(field.value.trim())));
       body.hidden = !ok;
+      // Nada que no se vea puede quedar marcado para borrar.
+      if (!ok) for (const box of body.querySelectorAll(":checked[form]")) box.checked = false;
       shown += ok;
     }
     const count = document.querySelector("[data-shown]");
     if (count) { count.hidden = !on.length; count.textContent = `Filtro: ${shown} de ${bodies.length}`; }
+    countMarked();
     clear.hidden = !on.length;
     try { sessionStorage.setItem(key, JSON.stringify(Object.fromEntries(on.map((f) => [f.name, f.field.value])))); } catch { /* da igual */ }
   }
   apply();
+}
+
+// Avisa si la hora de la app no es la de quien la usa: la revisión empezaría a otra hora de la que parece.
+{
+  const main = document.querySelector("main[data-zone]"), here = -new Date().getTimezoneOffset();
+  if (main && here !== Number(main.dataset.offset) && ["/", "/ajustes"].includes(location.pathname)) {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone, two = (n) => String(n).padStart(2, "0");
+    const [h, m] = main.dataset.time.split(":").map(Number);
+    const mine = (((h * 60 + m + here - Number(main.dataset.offset)) % 1440) + 1440) % 1440;
+    const note = document.createElement("p");
+    note.className = "notice warn";
+    note.append(`La app usa la hora de ${main.dataset.zone} y tu navegador la de ${zone}. La revisión de las ${main.dataset.time} empieza a las ${two(Math.floor(mine / 60))}:${two(mine % 60)} de tu hora. `);
+    const field = document.querySelector("input[name=timezone]");
+    if (field) {
+      const button = document.createElement("button");
+      button.type = "button"; button.textContent = `Usar ${zone}`;
+      button.addEventListener("click", () => { field.value = zone; field.form.requestSubmit(); });
+      note.append(button);
+    } else {
+      const link = document.createElement("a");
+      link.href = "/ajustes"; link.textContent = "Cambiarla en Ajustes";
+      note.append(link);
+    }
+    main.prepend(note);
+  }
 }

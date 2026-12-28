@@ -9,7 +9,7 @@
 <form method="post" action="/ajustes/modo" class="stack">{{ csrf_field(csrf) }}
   <label class="check"><input type="radio" name="mode" value="simulacion"{{ ' checked' if settings.mode == 'simulacion' }}> <span><strong>Simulación.</strong> Enseña qué haría y no toca nada.</span></label>
   <label class="check"><input type="radio" name="mode" value="prueba"{{ ' checked' if settings.mode == 'prueba' }}> <span><strong>Prueba.</strong> Solo actúa en las máquinas que marques aquí:</span></label>
-  <div class="indent pair">{% for m in machines %}<label class="check"><input type="checkbox" name="test_machines" value="{{ m.key }}"{{ ' checked' if m.key in settings.test_machines }}> {{ m.name }} ({{ m.vmid }})</label>{% else %}<p class="muted">Conecta antes con Proxmox.</p>{% endfor %}</div>
+  <div class="indent pair">{% for m in machines %}<label class="check"><input type="checkbox" name="test_machines" value="{{ m.key }}"{{ ' checked' if m.key in settings.test_machines }}> <span class="cut" title="{{ m.name }}"><span class="muted">{{ m.vmid }}</span> {{ m.name }}</span></label>{% else %}<p class="muted">Conecta antes con Proxmox.</p>{% endfor %}</div>
   <label class="check"><input type="radio" name="mode" value="real"{{ ' checked' if settings.mode == 'real' }}> <span><strong>Real.</strong> Copia y borra en todas las máquinas.</span></label>
   <label class="check indent"><input type="checkbox" name="confirm" value="1"> Confirmo que quiero el modo real</label>
   <button class="primary">Guardar modo</button>

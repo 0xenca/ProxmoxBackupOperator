@@ -96,6 +96,7 @@ La app no borra sin permiso las copias que no hizo ella. En **Copias** verás la
 | Máquinas | Ver qué hará con cada una y por qué, copiar ahora, excluir o cambiar su frecuencia |
 | Copias | Proteger, desproteger o borrar a mano |
 | Historial | Resultado de cada revisión y de cada copia |
+| Analíticas | Tamaños, tiempos, fallos y espacio ocupado de los últimos 30 días, por día y por máquina |
 | Auditoría | Quién hizo qué, cuándo y con qué resultado |
 
 Cosas que conviene saber:
@@ -105,6 +106,7 @@ Cosas que conviene saber:
 - **Si Proxmox termina con avisos** (`WARNINGS`), la app guarda las dos copias y te lo dice. La siguiente copia buena limpia las anteriores.
 - **Si cambias el nombre de una máquina**, cuenta como otra. Las copias con el nombre viejo solo se borran a mano.
 - **Cuándo empieza una copia.** Solo en la revisión programada, en un reintento, o si pulsas «Revisar y copiar ahora» o «Copiar ahora». Las copias van en cola, de una en una, así que la última puede empezar bastante después. Si excluyes una máquina, sale de la cola la copia automática que esperaba.
+- **El historial, la auditoría y las analíticas guardan 30 días.** Lo anterior se borra solo. Las copias no dependen de eso.
 - **Ante la duda, copia.** Si faltan registros para saber si una máquina se ha usado, hace la copia.
 - **¿Por qué quiere copiarla?** En Máquinas, abre «Opciones»: verás el último uso que consta y qué opción de la configuración es distinta de la que guarda la copia.
 
@@ -151,6 +153,6 @@ Se hace desde Proxmox, así que funciona aunque la app no esté.
 
 ## 8. Dónde están los datos
 
-En `/var/lib/pbo`, dentro del contenedor, en archivos JSON: `ajustes.json`, `claves.json`, `estado.json`, y un `historial` y una `auditoria` por mes, con un registro JSON en cada línea.
+En `/var/lib/pbo`, dentro del contenedor, en archivos JSON: `ajustes.json`, `claves.json`, `estado.json`, `espacio.json` (lo que ocupan las copias cada día), y un `historial` y una `auditoria` por mes, con un registro JSON en cada línea.
 
 Las claves están en un archivo que solo puede leer la app, pero sin cifrar. Quien entre como administrador en el contenedor, o abra una copia de ese contenedor, podría verlas.

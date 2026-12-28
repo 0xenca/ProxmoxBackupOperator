@@ -9,6 +9,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+LOG_DAYS = 30  # lo que se guardan el historial y la auditoría
+
+
 class CorruptFile(Exception):
     pass
 
@@ -113,7 +116,28 @@ class JsonLog:
             finally:
                 os.close(fd)
 
+    def prune(self, days: int = LOG_DAYS) -> None:
+        """Quita los apuntes de hace más de `days` días. Solo toca los archivos de este registro."""
+        limit = time.time() - days * 86400
+        with self.lock:
+            for path in sorted(self.folder.glob(f"{self.name}-????-??.jsonl")):
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                keep = [x for x in lines if self._time(x) >= limit]
+                if not keep:
+                    path.unlink()
+                elif len(keep) < len(lines):
+                    _write_atomic(path, "\n".join(keep) + "\n")
+
+    @staticmethod
+    def _time(line: str) -> float:
+        try:
+            return float(json.loads(line)["ts"])
+        except (ValueError, KeyError, TypeError):
+            return 0
+
     def last(self, count: int = 200, match=None) -> list[dict]:
+        """Los más recientes primero. Nunca enseña más de lo que se guarda."""
+        limit = time.time() - LOG_DAYS * 86400
         out: list[dict] = []
         for path in sorted(self.folder.glob(f"{self.name}-*.jsonl"), reverse=True):
             for line in reversed(path.read_text(encoding="utf-8", errors="replace").splitlines()):
@@ -121,7 +145,7 @@ class JsonLog:
                     entry = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(entry, dict) and (match is None or match(entry)):
+                if isinstance(entry, dict) and (entry.get("ts") or 0) >= limit and (match is None or match(entry)):
                     out.append(entry)
                     if len(out) >= count:
                         return out
@@ -170,9 +194,23 @@ class Store:
         self.state = self._state.load()
         self.history = JsonLog(self.folder, "historial")
         self.audit_log = JsonLog(self.folder, "auditoria")
-        for f in (self._settings, self._secrets, self._state):
+        self._space = JsonFile(self.folder / "espacio.json", {"days": {}})
+        self.space = self._space.load()
+        self.prune_logs()
+        for f in (self._settings, self._secrets, self._state, self._space):
             if f.recovered:
                 self.audit("automático", "recuperar archivo dañado", f.path.name, "aviso")
+
+    def prune_logs(self) -> None:
+        self.history.prune()
+        self.audit_log.prune()
+
+    def note_space(self, day: str, size: int, count: int, keep: list[str]) -> None:
+        """Apunta lo que ocupan hoy las copias. Solo quedan los días de `keep`."""
+        with self.lock:
+            days = {**self.space["days"], day: {"size": size, "count": count}}
+            self.space["days"] = {d: v for d, v in sorted(days.items()) if d in keep}
+            self._space.save(self.space)
 
     def save_settings(self) -> None:
         with self.lock:

@@ -3,7 +3,7 @@
 {% block main %}
 <section class="head"><h1>Copias</h1>
   <span><strong>{{ rows|length }}</strong> en «{{ settings.proxmox.storage or 'el almacenamiento' }}»</span>
-  <span><strong>{{ rows|map(attribute='size')|sum|size }}</strong> en total</span></section>
+  <span><strong>{{ rows|map(attribute='size')|sum|size }}</strong> en total</span> <span class="badge warn" data-shown hidden></span></section>
 {% if deleting %}<p class="notice warn">Quedan {{ deleting }} copias autorizadas por borrar. Si alguna falla, se vuelve a intentar cada hora.</p>{% endif %}
 {% if pending %}
 <form method="post" action="/copias/autorizar" id="sobran" class="card warnbox">{{ csrf_field(csrf) }}
@@ -13,16 +13,16 @@
 </form>{% endif %}
 {% set asked = pending|map(attribute='volid')|list %}
 {% if rows %}
-<section class="table"><table>
-<thead><tr><th>ID</th><th>Máquina</th><th>Fecha</th><th>Tamaño</th><th>Estado</th><th class="rest">Hecha por</th><th class="opt">Archivo</th><th></th></tr></thead><tbody>
+<section class="table"><table data-filter="copias">
+<thead><tr><th data-f="text">ID</th><th data-f="text">Máquina</th><th data-f="text">Fecha</th><th>Tamaño</th><th data-f="list">Estado</th><th data-f="text">Hecha por</th><th class="opt" data-f="text">Archivo</th><th></th></tr></thead>
 {% for c in rows %}
-<tr>
+<tbody><tr>
   <td class="num muted">{{ c.vmid }}</td>
   <td class="name">{{ c.name or 'Nombre desconocido' }}</td>
   <td class="date">{{ c.time|short }}</td>
   <td class="num">{{ c.size|size }}</td>
   <td>{% if c.latest %}<span class="badge on">última</span>{% elif c.surplus and not c.protected %}<span class="badge warn">sobra</span>{% endif %}{% if c.protected %} <span class="badge good">protegida</span>{% endif %}</td>
-  <td class="muted{{ ' full' if c.name is none or not c.alive }}">{{ 'esta app' if c.ours else 'externa' }}{% if c.name is none %}. No se ha podido leer su nombre, así que no se borrará sola{% elif not c.alive %}. Ninguna máquina actual tiene este nombre e ID: solo se borra a mano{% endif %}</td>
+  <td class="muted{{ ' full' if c.name is none or not c.alive }}">{{ 'esta app' if c.ours else 'externa' }}{% if c.name is none %}. No se ha podido leer su nombre{% if c.problem %} ({{ c.problem }}){% endif %}, así que no se borrará sola. Se vuelve a intentar al pulsar «Actualizar» en Máquinas{% if c.notes %}. Su nota en Proxmox dice «{{ c.notes|truncate(80) }}»{% endif %}{% elif not c.alive %}. Ninguna máquina actual tiene este nombre e ID: solo se borra a mano{% endif %}</td>
   <td class="file opt">{{ c.volid }}</td>
   <td class="does">{% if c.acts and c.volid in asked %}<label class="check pick"><input type="checkbox" form="sobran" name="volid" value="{{ c.volid }}"> Marcar</label>{% endif %}
     <form method="post" action="/copias/proteger">{{ csrf_field(csrf) }}<input type="hidden" name="volid" value="{{ c.volid }}"><input type="hidden" name="protected" value="{{ 0 if c.protected else 1 }}">
@@ -31,8 +31,8 @@
       <form method="post" action="/copias/borrar" class="stack">{{ csrf_field(csrf) }}<input type="hidden" name="volid" value="{{ c.volid }}">
         <p>{% if c.latest %}<strong>Es la última copia de esta máquina.</strong> {% endif %}No se puede recuperar.</p>
         <button class="danger">Sí, borrar</button></form></details>{% endif %}</td>
-</tr>
+</tr></tbody>
 {% endfor %}
-</tbody></table></section>
+</table></section>
 {% else %}<p class="muted">No hay copias.</p>{% endif %}
 {% endblock %}

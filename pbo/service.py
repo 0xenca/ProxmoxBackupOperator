@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import rules
+from . import rules, stats
 from .notify import Notifier
 from .proxmox import Proxmox, ProxmoxError, WriteBlocked
 from .rules import COPY, Decision, key_of
@@ -18,6 +18,7 @@ POLL_SECONDS = 300
 CATCH_UP_SECONDS = 2 * 3600  # si la app estaba parada a la hora de revisar, aún lo hace dentro de este margen
 FIRST_LOG_DAYS = 90
 FILE_WAIT_SECONDS = 600  # lo que puede tardar el almacenamiento en enseñar una copia recién hecha
+NAME_RETRY_SECONDS = (300, 1800, 7200, 21600)  # esperas para volver a leer el nombre de una copia que no se dejó
 FORGET_SECONDS = 30 * 86400
 DELETE_TRIES = 5
 # Lo que hace falta para reconocer más tarde una copia que Proxmox ya ha hecho o está haciendo.
@@ -45,6 +46,8 @@ class Service:
         self.started_at = clock()
         self.last_queued: list[str] = []
         self._last_try = 0.0
+        self._last_prune = clock()
+        self._ask_names = True  # al arrancar se reintentan ya todos los nombres que falten
         self._clean_after = 0.0
         self._client: Proxmox | None = None
         self._client_key = None
@@ -92,9 +95,12 @@ class Service:
 
     # --- Vigilancia ------------------------------------------------------------
 
-    def refresh(self) -> bool:
-        """Lee máquinas, tareas y copias. Devuelve False si no se ha podido."""
+    def refresh(self, names: bool = False) -> bool:
+        """Lee máquinas, tareas y copias. Devuelve False si no se ha podido.
+
+        Con `names` vuelve a preguntar ya el nombre de las copias que no se dejaron leer."""
         with self.refresh_lock:
+            self._ask_names |= names
             try:
                 self._refresh()
             except ProxmoxError as e:
@@ -174,6 +180,8 @@ class Service:
             self.machines = sorted(machines, key=lambda m: m["vmid"])
             self.refreshed_at = started
             self.store.save_state()
+            self.store.note_space(stats.day_of(started, self.tz), sum(c["size"] for c in self.copies), len(self.copies),
+                                  stats.last_days(started, self.tz))
 
     def _list_copies(self, api: Proxmox, nodes: list[str], storage: str) -> tuple[list[dict], list[dict]]:
         found: dict[str, dict] = {}
@@ -212,6 +220,7 @@ class Service:
         c["authorized"] = bool(known.get("authorized"))
         c["warned"] = bool(known.get("warned"))
         c["day"] = known.get("day")
+        c["problem"] = known.get("problem", "")
         # En las copias propias cuenta el momento justo anterior a pedirlas.
         c["time"] = known.get("time") or c["time"]
 
@@ -227,18 +236,21 @@ class Service:
                     info.pop("missing_since", None)
                 elif info.setdefault("missing_since", now) < now - FORGET_SECONDS:
                     del known[volid]
+        ask_all, self._ask_names = self._ask_names, False
         unreachable = 0
         for c in copies:
             with self.store.lock:
                 info = dict(self.store.state["copies"].get(c["volid"], {}))
-            if (info.get("name") is not None and "config" in info) or self.clock() < info.get("retry_at", 0) or unreachable >= 2:
+            if (info.get("name") is not None and "config" in info) \
+                    or (not ask_all and self.clock() < info.get("retry_at", 0)) or unreachable >= 2:
                 continue
+            problem = "Proxmox no ha devuelto su configuración"
             try:
                 saved = rules.parse_config(api.backup_config(c["node"], c["volid"]))
             except ProxmoxError as e:
                 # Un archivo que no se deja leer no puede impedir que se revise todo lo demás.
                 unreachable += e.status is None
-                saved = {}
+                saved, problem = {}, str(e)
             if saved and info.get("name") is not None:
                 info["config"] = rules.config_options(saved)  # apuntada por una versión que no la guardaba
             elif saved:
@@ -246,7 +258,9 @@ class Service:
                 info.update(name=rules.config_name(saved, kind, c["vmid"]), config=rules.config_options(saved),
                             running=self._was_running(api, c))
             else:
-                info["retry_at"] = self.clock() + 6 * 3600
+                tries = info.get("tries", 0)
+                info.update(problem=problem, tries=tries + 1,
+                            retry_at=self.clock() + NAME_RETRY_SECONDS[min(tries, len(NAME_RETRY_SECONDS) - 1)])
             with self.store.lock:
                 self.store.state["copies"].setdefault(c["volid"], {}).update(info)
                 self._annotate(c)
@@ -403,7 +417,7 @@ class Service:
             return "sí" if v else "no"
 
         def every(v):
-            return f"{v} días" if v else "la general"
+            return rules.days_text(v) if v else "la general"
         changes = [f"{label}: {before} → {after}" for label, before, after in (
             ("excluida", yes(old.get("excluded")), yes(excluded)),
             ("frecuencia", every(old.get("frequency_days")), every(days))) if before != after]
@@ -823,6 +837,9 @@ class Service:
 
     def _monitor_step(self) -> None:
         now = self.clock()
+        if now - self._last_prune >= 86400:
+            self._last_prune = now
+            self.store.prune_logs()
         stale = self.refreshed_at is None or now - self.refreshed_at >= POLL_SECONDS
         if (stale and now - self._last_try >= POLL_SECONDS / 5) or (self.configured() and self.review_due()
                                                                     and now - self._last_try >= 60):

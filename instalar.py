@@ -16,7 +16,9 @@ import subprocess
 import sys
 import time
 import urllib.request
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 APP = Path("/opt/pbo")
 NEW = Path("/opt/pbo.nuevo")
@@ -198,10 +200,18 @@ def install(args) -> None:
         user = args.usuario or ask("Usuario del panel", "admin")
         if not user.replace(".", "").replace("-", "").replace("_", "").isalnum() or len(user) > 50:
             raise Stop("El usuario solo puede tener letras, números, punto y guion.")
-        zone = args.zona or ask("Zona horaria, por ejemplo Europe/Madrid", system_timezone())
+        # Los contenedores vienen en UTC: ofrecerlo como respuesta por defecto hace que se acepte sin querer.
+        guess = "" if system_timezone() in ("UTC", "Etc/UTC") else system_timezone()
         zones = Path("/usr/share/zoneinfo")
-        if not re.fullmatch(r"[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*", zone) or (zones.exists() and not (zones / zone).is_file()):
-            raise Stop(f"No existe la zona horaria {zone}. Ejemplo: Europe/Madrid")
+        while True:
+            zone = args.zona or ask("Tu zona horaria, por ejemplo Europe/Madrid", guess)
+            if re.fullmatch(r"[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*", zone) and (not zones.exists() or (zones / zone).is_file()):
+                break
+            if args.zona:
+                raise Stop(f"No existe la zona horaria {zone}. Ejemplo: Europe/Madrid")
+            say("No existe esa zona horaria. Escríbela así: Europe/Madrid")
+        if not args.zona and zones.exists():
+            say(f"Hora en {zone}: {datetime.now(ZoneInfo(zone)):%H:%M}. Se puede cambiar después en Ajustes.")
         proxy = args.nginx if args.nginx is not None else ask("IP de tu nginx (Intro si no usas)", "")
         if proxy and not re.fullmatch(r"[0-9a-fA-F.:]{3,45}", proxy):
             raise Stop("La dirección de nginx tiene que ser una IP.")

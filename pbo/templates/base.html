@@ -1,4 +1,4 @@
-{% from "_macros.html" import csrf_field, badge, event_name %}
+{% from "_macros.html" import csrf_field, badge, pager, event_name, search, search_head %}
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -13,7 +13,7 @@
 <header>
   <strong>Gestor de copias</strong>
   <nav>
-    {% for id, url, label in [('maquinas','/','Máquinas'),('copias','/copias','Copias'),('historial','/historial','Historial'),('auditoria','/auditoria','Auditoría'),('ajustes','/ajustes','Ajustes')] %}
+    {% for id, url, label in [('maquinas','/','Máquinas'),('copias','/copias','Copias'),('historial','/historial','Historial'),('auditoria','/auditoria','Auditoría'),('analiticas','/analiticas','Analíticas'),('ajustes','/ajustes','Ajustes')] %}
     <a href="{{ url }}"{% if tab == id %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>
@@ -23,7 +23,7 @@
     {% else %}<span class="mode real">Modo real</span>{% endif %}
     <button class="link">Salir</button></form>
 </header>
-<main>
+<main data-zone="{{ zone }}" data-offset="{{ zone_offset }}" data-time="{{ settings.schedule.time }}">
   {% if ok %}<p class="notice good" role="status">{{ ok }}</p>{% endif %}
   {% if error %}<p class="notice bad" role="alert">{{ error }}</p>{% endif %}
   {% if not configured and request.url.path != "/conectar" %}<p class="notice warn">Falta conectar con Proxmox. <a href="/conectar">Abrir el asistente</a>, que te guía paso a paso.</p>

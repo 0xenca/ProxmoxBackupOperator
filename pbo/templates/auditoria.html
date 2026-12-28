@@ -1,13 +1,15 @@
 {% extends "base.html" %}
 {% block title %}Auditoría{% endblock %}
 {% block main %}
-<section class="head"><h1>Auditoría</h1><span class="muted">Quién hizo qué, cuándo y con qué resultado.</span></section>
-{% if entries %}
-<section class="table"><table>
-<thead><tr><th>Fecha</th><th>Quién</th><th>Desde</th><th>Acción</th><th>Máquina</th><th>Resultado</th><th>Detalle</th></tr></thead><tbody>
+<section class="head"><h1>Auditoría</h1><span class="muted">Quién hizo qué, cuándo y con qué resultado. Se guardan los últimos {{ log_days }} días.</span>{{ search_head(filters, found, total, '/auditoria') }}</section>
+{% if total %}
+<section class="table"><table id="resultados">
+<thead><tr><th>Fecha</th><th>Quién</th><th>Desde</th><th>Acción</th><th>Máquina</th><th>Resultado</th><th>Detalle</th></tr>
+<tr class="filters"><th>{{ search('fecha', 'Fecha', filters) }}</th><th>{{ search('quien', 'Quién', filters) }}</th><th>{{ search('desde', 'Desde', filters) }}</th><th>{{ search('accion', 'Acción', filters) }}</th><th>{{ search('maquina', 'Máquina', filters) }}</th><th>{{ search('resultado', 'Resultado', filters, options) }}</th><th>{{ search('detalle', 'Detalle', filters) }}</th></tr></thead><tbody>
 {% for e in entries %}
-<tr><td class="date">{{ e.ts|exact }}</td><td>{{ e.who }}</td><td class="num muted">{{ e.ip or '' }}</td><td class="name">{{ e.action|capitalize }}</td><td>{% if e.vmid is not none %}<strong>{{ e.name or 'sin nombre' }}</strong> <span class="muted">{{ e.vmid }}</span>{% endif %}</td><td>{{ badge(e.result) }}</td><td class="full wrap">{{ e.detail or '' }}{% if e.target %} <span class="{{ 'file' if e.vmid is not none else 'muted' }}">{{ e.target }}</span>{% endif %}</td></tr>
+<tr><td class="date">{{ e.fecha }}</td><td>{{ e.who }}</td><td class="num muted">{{ e.ip or '' }}</td><td class="name">{{ e.accion }}</td><td>{% if e.vmid is not none %}<strong>{{ e.name or 'sin nombre' }}</strong> <span class="muted">{{ e.vmid }}</span>{% endif %}</td><td>{{ badge(e.result) }}</td><td class="full wrap">{{ e.detalle }}{% if e.target %} <span class="{{ 'file' if e.vmid is not none else 'muted' }}">{{ e.target }}</span>{% endif %}</td></tr>
 {% endfor %}
-</tbody></table></section>
+</tbody></table>{% if not entries %}<p class="muted">Nada coincide con el filtro.</p>{% endif %}</section>
+<div id="paginas">{{ pager(page_number, more, extra) }}</div>
 {% else %}<p class="muted">Aún no hay nada.</p>{% endif %}
 {% endblock %}

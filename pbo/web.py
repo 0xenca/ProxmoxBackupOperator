@@ -2,10 +2,12 @@
 
 import hmac
 import re
+import unicodedata
 import socket
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
+from urllib.parse import urlencode
 from zoneinfo import available_timezones
 
 from fastapi import Depends, FastAPI, Request
@@ -13,11 +15,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import __version__, auth as authlib, proxmox, rules
+from . import __version__, auth as authlib, proxmox, rules, stats
 from .auth import Auth
 from .notify import send_telegram
 from .proxmox import ProxmoxError, WriteBlocked
 from .service import NotAllowed
+from .store import LOG_DAYS
 
 HERE = Path(__file__).parent
 COOKIE = "pbo_session"
@@ -59,6 +62,8 @@ def human_size(n: float) -> str:
 
 def human_time(seconds: float) -> str:
     m = max(0, round(seconds / 60))
+    if not m and seconds > 0:
+        return "< 1 min"
     return f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
 
 
@@ -72,7 +77,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
                                  when=lambda ts: rules.when(ts, service.tz) if ts else "—",
                                  exact=lambda ts: datetime.fromtimestamp(ts, service.tz).strftime("%d/%m/%y %H:%M:%S"),
                                  short=lambda ts: datetime.fromtimestamp(ts, service.tz).strftime("%d/%m/%y %H:%M") if ts else "—")
-    templates.env.globals.update(version=__version__, modes=MODES, weekdays=WEEKDAYS)
+    templates.env.globals.update(version=__version__, log_days=LOG_DAYS, modes=MODES, weekdays=WEEKDAYS)
 
     # --- Acceso ----------------------------------------------------------------
 
@@ -120,6 +125,8 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
             state = store.state
             base = {"session": session, "csrf": session["csrf"], "settings": store.settings,
                     "connection": state["connection"], "current": state["current"], "queue": list(state["queue"]),
+                    "zone": str(service.tz),
+                    "zone_offset": int(datetime.now(service.tz).utcoffset().total_seconds() // 60),
                     "configured": service.configured(), "refreshed_at": service.refreshed_at,
                     "ok": request.query_params.get("ok"), "error": request.query_params.get("error")}
             return templates.TemplateResponse(request, name, {**base, **ctx})
@@ -214,7 +221,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
                              "copying": (store.state["current"] or {}).get("vmid") == m["vmid"]})
         acting = [r["name"] for r in rows if r["acts"] and r["decision"].action == rules.COPY]
         return page(request, "maquinas.html", session, rows=rows, acting=acting, next_review=service.next_review(),
-                    recent=store.history.last(8), tab="maquinas")
+                    recent=store.history.last(40), tab="maquinas")
 
     @app.get("/estado")
     def status(session=Depends(user)):
@@ -227,7 +234,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
     def refresh(request: Request, session=Depends(user), data=Depends(form)):
         if not service.configured():
             return back("/", error="Falta configurar la conexión en Ajustes.")
-        return back("/", ok="Datos actualizados.") if service.refresh() else back("/")
+        return back("/", ok="Datos actualizados.") if service.refresh(names=True) else back("/")
 
     @app.post("/revisar")
     def review(request: Request, session=Depends(user), data=Depends(form)):
@@ -281,7 +288,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
             surplus = {c["volid"] for c in service.surplus()}
             rows = [{**c, "alive": c["name"] is not None and rules.key_of(c["vmid"], c["name"]) in alive,
                      "surplus": c["volid"] in surplus, "acts": service.may_act(c["vmid"], c["name"]),
-                     "latest": c is rules.newest(service.copies, c["vmid"], c["name"])}
+                     "latest": c["name"] is not None and c is rules.newest(service.copies, c["vmid"], c["name"])}
                     for c in sorted(service.copies, key=lambda c: (c["vmid"], c["name"] or "", -c["time"]))]
             pending = [r for r in rows if r["surplus"] and not (r["ours"] or r["authorized"]
                                                                 or store.settings["manage_external"])]
@@ -317,23 +324,58 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
 
     # --- Historial y auditoría --------------------------------------------------------------
 
+    @app.get("/analiticas")
+    def analytics(request: Request, session=Depends(user)):
+        with store.lock:
+            space = dict(store.space["days"])
+        entries = store.history.last(ALL, lambda e: e.get("kind") == "copia")
+        return page(request, "analiticas.html", session, **stats.summary(entries, space, service.clock(), service.tz),
+                    since=min(space, default=None), tab="analiticas")
+
+    def date_text(e: dict, seconds: bool = False) -> str:
+        return datetime.fromtimestamp(e["ts"], service.tz).strftime("%d/%m/%y %H:%M" + (":%S" if seconds else ""))
+
+    def history_row(e: dict) -> dict:
+        """Cómo se lee un apunte del historial. Los filtros buscan en estos mismos textos."""
+        text = str(e.get("detail") or "")
+        detail = [text]
+        if (e.get("attempt") or 0) > 1:
+            detail.append(f"Intento {e['attempt']}.")
+        if e.get("retry_at"):
+            detail.append(f"Se reintenta el {rules.when(e['retry_at'], service.tz)}.")
+        if e.get("deleted") and e.get("kind") == "copia":
+            detail.append(f"Copias anteriores borradas: {len(e['deleted'])}.")
+        if len(detail) > 1 and text and text[-1] not in ".!?":
+            detail[0] = text + "."
+        what = str(e.get("kind", "")).capitalize() + (f" de {e['name']}" if e.get("name") else "")
+        return {**e, "fecha": date_text(e), "que": what, "detalle": " ".join(detail),
+                "maquina": str(e["vmid"]) if e.get("name") else "", "quien": e.get("who") or "",
+                "resultado": e.get("result", "")}
+
+    def audit_row(e: dict) -> dict:
+        # Los apuntes de versiones anteriores solo llevaban el ID o el archivo.
+        vmid, name = (e["vmid"], e.get("name")) if "vmid" in e else machine_of(e.get("target", "")) or (None, None)
+        target, detail = str(e.get("target") or ""), str(e.get("detail") or "")
+        if vmid is not None and (target == str(vmid) or target.startswith(f"{vmid}/")):
+            target = ""
+        return {**e, "vmid": vmid, "name": name, "target": target, "fecha": date_text(e, seconds=True),
+                "quien": e.get("who", ""), "desde": e.get("ip") or "", "accion": str(e.get("action", "")).capitalize(),
+                "maquina": "" if vmid is None else f"{name or 'sin nombre'} {vmid}", "resultado": e.get("result", ""),
+                "detalle": readable(detail) if e.get("action") == "cambiar ajustes" else detail}
+
     @app.get("/historial")
     def history(request: Request, session=Depends(user)):
         vmid = request.query_params.get("vmid", "")
-        match = (lambda e: e.get("vmid") == int(vmid)) if vmid.isdigit() else None
-        return page(request, "historial.html", session, entries=store.history.last(200, match), vmid=vmid,
-                    tab="historial")
+        match = (lambda e: e.get("vmid") == int(vmid)) if vmid.isdecimal() else None
+        rows = [history_row(e) for e in store.history.last(ALL, match)]
+        return page(request, "historial.html", session, vmid=vmid if match else "", tab="historial",
+                    **searched(request, rows, {"que": ("que", "maquina"), "detalle": ("detalle",)}))
 
     @app.get("/auditoria")
     def audit(request: Request, session=Depends(user)):
-        entries = []
-        for e in store.audit_log.last(300):
-            # Los apuntes de versiones anteriores solo llevaban el ID o el archivo.
-            vmid, name = (e["vmid"], e.get("name")) if "vmid" in e else machine_of(e.get("target", "")) or (None, None)
-            target = str(e.get("target") or "")
-            plain = vmid is not None and (target == str(vmid) or target.startswith(f"{vmid}/"))
-            entries.append({**e, "vmid": vmid, "name": name, "target": "" if plain else target})
-        return page(request, "auditoria.html", session, entries=entries, tab="auditoria")
+        rows = [audit_row(e) for e in store.audit_log.last(ALL)]
+        return page(request, "auditoria.html", session, tab="auditoria",
+                    **searched(request, rows, {"detalle": ("detalle", "target")}))
 
     # --- Asistente de conexión -------------------------------------------------------------------
 
@@ -417,9 +459,11 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
             store.save_secrets()
             store.save_settings()
             after = _flat(settings)
-        def shown(v):
-            return "sí" if v is True else "no" if v is False else "vacío" if v in ("", None, []) else v
-        diff = [f"{SETTING_NAMES.get(k, k)}: {shown(before.get(k))} → {shown(after.get(k))}" for k in sorted({*before, *after})
+        def shown(k, v):
+            if isinstance(v, list):
+                v = ", ".join(WEEKDAYS[x].lower() if k == "schedule.weekdays" else str(x) for x in v)
+            return "sí" if v is True else "no" if v is False else "nada" if v in ("", None) else v
+        diff = [f"{SETTING_NAMES.get(k, k)}: {shown(k, before.get(k))} → {shown(k, after.get(k))}" for k in sorted({*before, *after})
                 if before.get(k) != after.get(k) and k != "proxmox.cert_pem"]
         diff += [f"{SETTING_NAMES.get(k, k)}: cambiada" for k in secrets if secrets[k] != secrets_before[k]]
         store.audit(session["user"], "cambiar ajustes", section, detail="; ".join(diff) or "sin cambios",
@@ -614,6 +658,51 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
 
 async def _raw_form(request: Request):
     return await request.form()
+
+
+PAGE = 200  # apuntes por página
+ALL = 10 ** 9
+FILTERS = ("fecha", "que", "quien", "desde", "accion", "maquina", "resultado", "detalle")
+
+
+def plain(text: str) -> str:
+    """Sin mayúsculas ni tildes, para buscar."""
+    return "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c)).lower()
+
+
+def searched(request: Request, rows: list[dict], columns: dict[str, tuple]) -> dict:
+    """Aplica los filtros de la dirección a todo lo guardado y devuelve la página pedida.
+
+    `columns` dice en qué textos busca un filtro cuando no es solo el suyo."""
+    asked = request.query_params
+    filters = {k: asked[k].strip()[:100] for k in FILTERS if asked.get(k, "").strip()}
+    options = sorted({r["resultado"] for r in rows if r["resultado"]})
+    total = len(rows)
+    for key, value in filters.items():
+        if key == "resultado":
+            rows = [r for r in rows if r["resultado"] == value]
+        else:
+            wanted = plain(value)
+            rows = [r for r in rows if wanted in plain(" ".join(str(r.get(c, "")) for c in columns.get(key, (key,))))]
+    raw = asked.get("pagina", "1")
+    number_ = min(int(raw), max(1, -(-len(rows) // PAGE))) if re.fullmatch(r"[1-9][0-9]{0,4}", raw) else 1
+    keep = {**filters, **({"vmid": asked["vmid"]} if asked.get("vmid", "").isdecimal() else {})}
+    return {"entries": rows[(number_ - 1) * PAGE:number_ * PAGE], "page_number": number_, "more": len(rows) > number_ * PAGE,
+            "filters": filters, "options": options, "found": len(rows), "total": total,
+            "extra": "&" + urlencode(keep) if keep else ""}
+
+
+def readable(detail: str) -> str:
+    """Pasa a palabras normales los cambios de ajustes que apuntaron las primeras versiones."""
+    parts = []
+    for part in detail.split("; "):
+        key, sep, rest = part.partition(": ")
+        if sep and key in SETTING_NAMES:
+            rest = re.sub(r"\bTrue\b", "sí", re.sub(r"\bFalse\b", "no", rest))
+            rest = re.sub(r"[\[\]']", "", rest.replace("[]", "nada"))
+            part = f"{SETTING_NAMES[key]}: {'nada ' if rest.startswith('→') else ''}{rest}"
+        parts.append(part)
+    return "; ".join(parts)
 
 
 def setup_commands(storage: str) -> str:

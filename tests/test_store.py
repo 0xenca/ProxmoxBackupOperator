@@ -1,10 +1,12 @@
 import json
+import time
 import stat
 
 import pytest
 
 from pbo import rules
 from pbo.store import CorruptFile, Store
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 
@@ -54,3 +56,24 @@ def test_clock_changes_keep_one_review_a_day():
         now = rules.next_slot(now, "02:30", list(range(7)), tz)
         slots.append(now)
     assert len(set(slots)) == 7 and all(82000 < b - a < 90001 for a, b in zip(slots, slots[1:]))
+
+
+def test_logs_keep_thirty_days_and_nothing_else_is_touched(tmp_path):
+    s = Store(tmp_path)
+    s.save_state()
+    now, day = time.time(), 86400
+    for name in ("historial", "auditoria"):
+        for age in (75, 45, 29, 1):
+            ts = now - age * day
+            month = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m")
+            with open(tmp_path / f"{name}-{month}.jsonl", "a") as f:
+                f.write(json.dumps({"ts": ts, "age": age}) + "\n")
+    (tmp_path / "auditoria-mia.jsonl").write_text("ajeno\n")
+    assert [e["age"] for e in s.history.last()] == [1, 29], "lo antiguo no se enseña ni antes de borrarlo"
+    s = Store(tmp_path)
+    kept = [json.loads(x)["age"] for p in tmp_path.glob("historial-*.jsonl") for x in p.read_text().splitlines()]
+    assert sorted(kept) == [1, 29]
+    assert (tmp_path / "estado.json").exists() and (tmp_path / "auditoria-mia.jsonl").read_text() == "ajeno\n"
+    s.audit("a", "nuevo")
+    assert [e.get("action") for e in s.audit_log.last(1)] == ["nuevo"]
+    assert [e.get("age") for e in s.audit_log.last(2)][1:] == [1]
