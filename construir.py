@@ -19,7 +19,7 @@ def clean(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
 
 buffer = io.BytesIO()
 with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-    for name in ("pbo", "requirements.txt", "instalar.py"):
+    for name in ("pbo", "requirements.txt", "instalar.py", "LICENSE"):
         tar.add(ROOT / name, arcname=name, filter=clean)
 
 out = ROOT / "dist" / "install.sh"

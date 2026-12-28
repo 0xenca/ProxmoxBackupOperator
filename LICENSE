@@ -1,0 +1,78 @@
+Proxmox Backup Operator License
+Version 1.0, December 2026
+
+Copyright (c) 2026 0xenca. All rights reserved except as granted below.
+
+Official repository: https://github.com/0xenca/ProxmoxBackupOperator
+
+This is not an open source license. You may use the software free of charge.
+You may not modify it or redistribute it.
+
+1. Definitions
+
+   "Software" means the source code, installer, documentation, images and
+   other files in the official repository, in any version published there
+   with this license. "Author" means 0xenca.
+
+2. What you may do
+
+   Subject to these terms, the Author grants you a free, worldwide,
+   non-exclusive, non-transferable license to:
+
+   a. download, install and run the Software, on any number of machines, for
+      personal, educational or commercial purposes, including inside a
+      company and to manage systems on behalf of your clients;
+   b. read the source code, and run its tests, to understand or audit it;
+   c. make the copies needed for those uses, including backups;
+   d. change its settings and data through the panel, the installer, the
+      commands and the configuration files it provides. That is use, not
+      modification.
+
+3. What you may not do
+
+   Without prior written permission from the Author, you may not:
+
+   a. modify, adapt or translate the Software, or create derivative works
+      from it;
+   b. publish, redistribute, sell, rent or sublicense the Software, whether
+      changed or unchanged. To share it, link to the official repository;
+   c. remove or alter this license or its copyright notices.
+
+4. Changes to the Software
+
+   Changes are made by the Author in the official repository. Bug reports and
+   suggestions are welcome there. If you send one, you allow the Author to use
+   it in the Software free of charge and without restrictions.
+
+5. GitHub
+
+   Nothing here limits the rights that GitHub's Terms of Service give other
+   GitHub users to view and fork a public repository within GitHub. Those
+   rights do not include permission to modify the Software or to distribute it
+   outside GitHub.
+
+6. Third-party software
+
+   The libraries the Software depends on belong to their authors and are
+   covered by their own licenses, which this license does not change.
+
+7. Termination
+
+   If you breach these terms, your license ends. It is restored if you correct
+   the breach within 30 days of becoming aware of it. When it ends, you must
+   stop using the Software and delete your copies of it. The backups made by
+   Proxmox are yours and are not affected.
+
+8. No warranty
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. TO THE EXTENT THE LAW
+   ALLOWS, THE AUTHOR IS NOT LIABLE FOR ANY CLAIM, DAMAGE OR OTHER LIABILITY,
+   INCLUDING LOSS OF DATA OR BACKUPS, ARISING FROM THE SOFTWARE OR ITS USE.
+
+9. Your legal rights
+
+   These terms do not limit any right that the law gives you and that cannot
+   be waived. If part of this license is not enforceable, the rest remains in
+   force.
