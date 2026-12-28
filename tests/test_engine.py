@@ -215,44 +215,6 @@ def test_kept_previous_copies_cannot_be_authorized_as_surplus(w):
     assert set(w.of(100)) == set(volids[:2])
 
 
-def _limits(w):
-    return [q.get("bwlimit") for m, p, q in w.pve.calls if m == "POST" and p.endswith("/vzdump")]
-
-
-def test_no_speed_limit_by_default(w):
-    w.pve.guest(100, "a")
-    w.review(), w.work()
-    assert _limits(w) == [None] and w.service.unlimited_nodes() == []
-
-
-def test_speed_limit_is_sent_when_allowed(w):
-    w.store.settings["speed_limit"] = 12.5
-    w.pve.privs["/"] = ["Sys.Modify"]
-    w.pve.guest(100, "a")
-    w.review(), w.work()
-    assert _limits(w) == ["12800"] and w.last()["result"] == "correcto" and w.service.unlimited_nodes() == []
-
-
-def test_speed_limit_without_permission_does_not_break_copies(w):
-    w.store.settings["speed_limit"] = 50
-    w.pve.guest(100, "a")
-    w.review(), w.work()
-    assert _limits(w) == [None] and w.last()["result"] == "correcto"
-    assert w.service.unlimited_nodes() == ["pve"]
-    assert "Sin límite de velocidad" in str(w.store.audit_log.last())
-    w.pve.bwlimit = 51200
-    w.service.refresh()
-    assert w.service.unlimited_nodes() == []
-
-
-def test_permission_lost_at_the_last_moment(w):
-    w.store.settings["speed_limit"] = 50
-    w.pve.privs["/"], w.pve.refuse_limit = ["Sys.Modify"], True
-    w.pve.guest(100, "a")
-    w.review(), w.work()
-    assert _limits(w) == ["51200", None] and len(w.of(100)) == 1 and w.last()["attempt"] == 1
-
-
 def test_proxmox_own_pruning_is_always_off(w):
     w.pve.guest(100, "nueva")
     w.pve.backup(100, 5, name="vieja")

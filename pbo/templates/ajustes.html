@@ -58,25 +58,6 @@
   <button class="primary">Guardar horario</button>
 </form></section>
 
-<section class="card" id="velocidad"><h2>Velocidad de las copias</h2>
-<form method="post" action="/ajustes/velocidad" class="stack">{{ csrf_field(csrf) }}
-  <label>Límite por copia, en MB/s <input name="speed_limit" inputmode="decimal" value="{{ settings.speed_limit }}" required><small>0 es sin límite. Si tu conexión se mide en megabits, divide entre 8: 100 Mbit/s son 12,5 MB/s. Vale desde la siguiente copia.</small></label>
-  <button class="primary">{{ 'Guardar y comprobar' if limit_kib else 'Guardar' }}</button>
-</form>
-{% if speed %}
-{% if limit_kib and speed.allowed %}<p class="notice good">Se aplica: la app lo pide en cada copia.</p>
-{% elif limit_kib and not unlimited %}<p class="notice good">Se aplica: lo hace el propio Proxmox, con {% for n, v in speed.nodes.items() %}{{ '%g'|format(v / 1024) }} MB/s en {{ n }}{{ ', ' if not loop.last }}{% endfor %}.</p>
-{% elif limit_kib %}
-<p class="notice warn"><strong>Aún no se aplica en {{ unlimited|join(', ') }}.</strong> Proxmox no deja que el usuario de la app limite la velocidad. Mientras tanto, las copias se hacen sin límite.</p>
-<div class="sub"><h3>Recomendado: ponerlo en Proxmox</h3><p>Pega esto en la Shell de {{ 'cada servidor: ' if unlimited|length > 1 }}{{ unlimited|join(', ') }}. Vale para todas las copias de ese servidor. Si cambias el límite, tendrás que repetirlo.</p>
-{{ code('limite', speed_commands.server, 3) }}
-<details><summary>Otra opción: dar permiso a la app</summary><p>Así el límite se cambia solo desde aquí. A cambio, el usuario de la app podrá modificar también los ajustes generales de Proxmox (permiso Sys.Modify sobre «/»), y eso es bastante más de lo que necesita.</p>
-{{ code('permiso', speed_commands.permission, 3) }}</details></div>
-{% elif speed.nodes.values()|select|list %}
-<p class="notice warn">Aquí no hay límite, pero Proxmox tiene uno puesto: {% for n, v in speed.nodes.items() if v %}{{ '%g'|format(v / 1024) }} MB/s en {{ n }}{{ ', ' if not loop.last }}{% endfor %}. Para quitarlo, pega esto en su Shell:</p>
-{{ code('limite', speed_commands.server, 3) }}
-{% endif %}{% endif %}</section>
-
 <section class="card"><h2>Qué copias se conservan</h2>
 <form method="post" action="/ajustes/conservar" class="stack">{{ csrf_field(csrf) }}
   <label>Copias anteriores de cada máquina, además de la última <input name="keep_previous" inputmode="numeric" value="{{ settings.keep_previous }}" required><small>0 guarda solo la última. Con 2 tendrás tres: la última y las dos anteriores. Las protegidas no cuentan y no se borran. Si bajas el número, las que sobren se borran al terminar bien la siguiente copia de cada máquina.</small></label>

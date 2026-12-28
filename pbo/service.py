@@ -44,7 +44,6 @@ class Service:
         self.refresh_lock = threading.Lock()
         self.started_at = clock()
         self.last_queued: list[str] = []
-        self.speed: dict | None = None  # quién puede limitar la velocidad; se lee de Proxmox
         self._last_try = 0.0
         self._clean_after = 0.0
         self._client: Proxmox | None = None
@@ -149,7 +148,6 @@ class Service:
             self.store.save_state()
             storage = self.store.settings["proxmox"]["storage"]
         found, copies = self._list_copies(api, nodes, storage)
-        self.speed = self._read_speed(api, nodes)
 
         machines = []
         for g in guests:
@@ -176,57 +174,6 @@ class Service:
             self.machines = sorted(machines, key=lambda m: m["vmid"])
             self.refreshed_at = started
             self.store.save_state()
-
-    @staticmethod
-    def _read_speed(api: Proxmox, nodes: list[str]) -> dict:
-        """Si el usuario puede pedir un límite en cada copia, y el que tiene puesto cada servidor (None: no se sabe)."""
-        def ask(fn, *args):
-            try:
-                return fn(*args)
-            except ProxmoxError as e:
-                if e.status is None:
-                    raise
-                return None
-        return {"allowed": ask(api.missing, "/", ["Sys.Modify"]) == [],
-                "nodes": {n: ask(api.default_limit, n) for n in nodes}}
-
-    def refresh_speed(self) -> None:
-        """Vuelve a mirar los límites, para enseñarlos al momento al guardar o comprobar."""
-        if not self.configured():
-            return
-        try:
-            api = self.client()
-            self.speed = self._read_speed(api, [r["node"] for r in api.resources()
-                                                if r.get("type") == "node" and r.get("status") == "online"])
-        except ProxmoxError:
-            pass  # sin conexión: el panel ya lo avisa y se vuelve a leer en la próxima vuelta
-
-    def limit_kib(self) -> int:
-        with self.store.lock:
-            return round(self.store.settings["speed_limit"] * 1024)
-
-    def unlimited_nodes(self) -> list[str]:
-        """Servidores donde el límite elegido no se está cumpliendo."""
-        want, speed = self.limit_kib(), self.speed
-        if not want or not speed or speed["allowed"]:
-            return []
-        return [n for n, have in speed["nodes"].items() if not have or have > want]
-
-    def _start(self, api: Proxmox, cur: dict, node: str, name: str, storage: str) -> tuple[str, str]:
-        """Pide la copia. Proxmox solo acepta el límite de quien tiene Sys.Modify: sin él se pide igual, sin límite."""
-        want = self.limit_kib()
-        speed = self._read_speed(api, [node]) if want else None
-        args = (node, cur["vmid"], name, storage, cur["protected"])
-        if want and speed["allowed"]:
-            try:
-                return api.start_backup(*args, limit_kib=want), f"Límite: {want / 1024:g} MB/s"
-            except ProxmoxError as e:
-                if e.status != 403:
-                    raise
-        have = speed and speed["nodes"][node]
-        note = "" if not want else f"Límite: {have / 1024:g} MB/s, puesto en el servidor" if have else \
-            "Sin límite de velocidad: falta aplicarlo en Proxmox (Ajustes)"
-        return api.start_backup(*args), note
 
     def _list_copies(self, api: Proxmox, nodes: list[str], storage: str) -> tuple[list[dict], list[dict]]:
         found: dict[str, dict] = {}
@@ -601,9 +548,8 @@ class Service:
         self._set(cur, node=node, storage=storage, reference=reference,
                   running=api.is_running(node, guest["type"], cur["vmid"]),
                   config=options, before=before, requested=cur["attempt"] + 1)
-        note = ""
         try:
-            upid, note = self._start(api, cur, node, name, storage)
+            upid = api.start_backup(node, cur["vmid"], name, storage, cur["protected"])
         except ProxmoxError as e:
             if e.status is not None:
                 raise
@@ -615,7 +561,7 @@ class Service:
         self._set(cur, upid=upid)
         self.store.audit(cur["who"], "empezar copia", vmid=cur["vmid"], name=cur["name"],
                          detail=f"Motivo: {cur.get('cause') or 'petición anterior'}. Intento {cur['attempt'] + 1}. "
-                                f"Almacenamiento: {storage}. {note + '. ' if note else ''}Tarea de Proxmox: {upid}")
+                                f"Almacenamiento: {storage}. Tarea de Proxmox: {upid}")
         return None
 
     def _find_lost_task(self, cur: dict) -> str | None:
