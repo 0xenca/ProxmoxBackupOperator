@@ -3,6 +3,7 @@
 import hmac
 import re
 import socket
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import available_timezones
@@ -59,7 +60,8 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
     app.state.auth = auth
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters.update(size=human_size, duration=human_time,
-                                 when=lambda ts: rules.when(ts, service.tz) if ts else "—")
+                                 when=lambda ts: rules.when(ts, service.tz) if ts else "—",
+                                 short=lambda ts: datetime.fromtimestamp(ts, service.tz).strftime("%d/%m/%y %H:%M") if ts else "—")
     templates.env.globals.update(version=__version__, modes=MODES, weekdays=WEEKDAYS)
 
     # --- Acceso ----------------------------------------------------------------
@@ -178,9 +180,13 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
                 excluded, days = service.machine_settings(m["key"])
                 own = store.settings["machines"].get(m["key"], {}).get("frequency_days")
                 rows.append({**m, "decision": d, "last_copy": copy, "excluded": excluded, "days": days, "own_days": own,
+                             "last_used": store.state["usage"].get(str(m["vmid"])),
+                             "changes": rules.config_changes(copy["config"], m["config"])
+                             if copy and copy.get("config") and m["config"] else [],
                              "acts": service.may_act(m["vmid"], m["name"]),
                              "copying": (store.state["current"] or {}).get("vmid") == m["vmid"]})
-        return page(request, "maquinas.html", session, rows=rows, next_review=service.next_review(), tab="maquinas")
+        return page(request, "maquinas.html", session, rows=rows, next_review=service.next_review(),
+                    recent=store.history.last(8), tab="maquinas")
 
     @app.get("/estado")
     def status(session=Depends(user)):
@@ -492,11 +498,12 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
             store.save_state()
         return save(request, session, "horario, frecuencia y reintentos", change)
 
-    @app.post("/ajustes/externas")
-    def set_external(request: Request, session=Depends(user), data=Depends(form)):
+    @app.post("/ajustes/conservar")
+    def set_retention(request: Request, session=Depends(user), data=Depends(form)):
         def change(s, k):
+            s["keep_previous"] = number(data, "keep_previous", 0, 100, "El número de copias anteriores")
             s["manage_external"] = data.get("manage_external") == "1"
-        return save(request, session, "copias no hechas por la app", change)
+        return save(request, session, "qué copias se conservan", change)
 
     @app.post("/ajustes/telegram")
     def set_telegram(request: Request, session=Depends(user), data=Depends(form)):

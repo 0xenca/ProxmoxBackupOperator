@@ -1,4 +1,4 @@
-{% from "_macros.html" import csrf_field, badge %}
+{% from "_macros.html" import csrf_field, badge, event_name %}
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -11,21 +11,19 @@
 </head>
 <body>
 <header>
-  <div class="bar">
-    <strong>Gestor de copias</strong>
-    <form method="post" action="/salir">{{ csrf_field(csrf) }}<button class="link">Salir</button></form>
-  </div>
+  <strong>Gestor de copias</strong>
   <nav>
     {% for id, url, label in [('maquinas','/','Máquinas'),('copias','/copias','Copias'),('historial','/historial','Historial'),('auditoria','/auditoria','Auditoría'),('ajustes','/ajustes','Ajustes')] %}
     <a href="{{ url }}"{% if tab == id %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>
+  <form method="post" action="/salir">{{ csrf_field(csrf) }}
+    {% if settings.mode == 'simulacion' %}<span class="mode">Simulación<span class="word">: no copia ni borra nada</span></span>
+    {% elif settings.mode == 'prueba' %}<span class="mode">Prueba<span class="word">: solo actúa en {{ settings.test_machines|join(", ") or "ninguna máquina" }}</span></span>
+    {% else %}<span class="mode real">Modo real</span>{% endif %}
+    <button class="link">Salir</button></form>
 </header>
 <main>
-  {% if settings.mode != 'real' %}
-  <p class="notice sim"><strong>{{ 'Modo simulación.' if settings.mode == 'simulacion' else 'Modo prueba.' }}</strong>
-    {{ 'La app enseña lo que haría, pero no copia, no borra y no cambia nada en Proxmox.' if settings.mode == 'simulacion' else 'Solo actúa de verdad en: ' ~ settings.test_machines|join(', ') ~ '. El resto se simula.' }}</p>
-  {% endif %}
   {% if ok %}<p class="notice good" role="status">{{ ok }}</p>{% endif %}
   {% if error %}<p class="notice bad" role="alert">{{ error }}</p>{% endif %}
   {% if not configured and request.url.path != "/conectar" %}<p class="notice warn">Falta conectar con Proxmox. <a href="/conectar">Abrir el asistente</a>, que te guía paso a paso.</p>

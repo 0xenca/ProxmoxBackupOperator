@@ -1,21 +1,25 @@
 {% extends "base.html" %}
 {% block title %}Historial{% endblock %}
 {% block main %}
-<section class="head"><div><h1>Historial</h1>
-{% if vmid %}<p class="muted">Solo la máquina {{ vmid }}. <a href="/historial">Ver todo</a></p>{% endif %}</div></section>
-<div class="list">
+<section class="head"><h1>Historial</h1>{% if vmid %}<span class="muted">Solo la máquina {{ vmid }}. <a href="/historial">Ver todo</a></span>{% endif %}</section>
+{% if entries %}
+<section class="table"><table>
+<thead><tr><th>Fecha</th><th>Qué</th><th>Resultado</th><th>Detalle</th><th>Pedida por</th><th class="opt">Duración</th><th class="opt">Tamaño</th><th></th></tr></thead>
 {% for e in entries %}
-<article class="card">
-  <div class="title"><h2>{% if e.kind == 'copia' %}Copia de {{ e.name }} ({{ e.vmid }}){% elif e.kind == 'limpieza' %}Limpieza de {{ e.name }} ({{ e.vmid }}){% else %}{{ e.kind|capitalize }}{% endif %}</h2>{{ badge(e.result) }}</div>
-  <p>{{ e.detail }}</p>
-  <p class="muted">{{ e.ts|when }}.
-  {% if e.kind == 'copia' %}{{ 'Automática' if e.who == 'automático' else 'Pedida por ' ~ e.who }}, intento {{ e.attempt }}, duró {{ (e.ended - e.started)|duration }}{% if e.size %}, {{ e.size|size }}{% endif %}.
-  {% if e.retry_at %}Se reintenta el {{ e.retry_at|when }}.{% endif %}{% endif %}
-  {% if e.deleted %}Copias borradas: {{ e.deleted|length }}.{% endif %}</p>
-  {% if e.machines %}<details><summary>Ver qué decidió</summary><ul>
-    {% for m in e.machines %}<li><strong>{{ m.name }} ({{ m.vmid }}):</strong> {{ {'copiar':'copiar','no':'no copiar','esperar':'esperar'}[m.action] }}{{ ' (simulado)' if m.simulated }}. {{ m.reason }}</li>{% endfor %}
-  </ul></details>{% endif %}
-</article>
-{% else %}<p class="muted">Aún no hay nada.</p>{% endfor %}
-</div>
+<tbody><tr>
+  <td class="date">{{ e.ts|short }}</td>
+  <td class="name">{{ event_name(e) }}{% if e.name %} de {{ e.name }} <span class="muted">{{ e.vmid }}</span>{% endif %}</td>
+  <td>{{ badge(e.result) }}</td>
+  <td class="full">{{ e.detail }}{% if e.attempt and e.attempt > 1 %} Intento {{ e.attempt }}.{% endif %}{% if e.retry_at %} Se reintenta el {{ e.retry_at|when }}.{% endif %}{% if e.deleted and e.kind == 'copia' %} Copias anteriores borradas: {{ e.deleted|length }}.{% endif %}</td>
+  <td class="muted">{{ e.who or '' }}</td>
+  <td class="num opt">{{ (e.ended - e.started)|duration if e.kind == 'copia' }}</td>
+  <td class="num opt">{{ e.size|size if e.size }}</td>
+  <td class="does">{% if e.machines %}<button type="button" class="link" data-more="r{{ loop.index }}" aria-expanded="false">Ver decisiones</button>{% endif %}</td>
+</tr>
+{% if e.machines %}<tr class="more" id="r{{ loop.index }}" hidden><td colspan="8"><ul class="plain">
+  {% for m in e.machines %}<li><span class="badge {{ {'copiar':'run','no':'good','esperar':'warn'}[m.action] }}">{{ {'copiar':'copiar','no':'al día','esperar':'esperar'}[m.action] }}</span> <strong>{{ m.name }}</strong> <span class="muted">{{ m.vmid }}{{ ', simulado' if m.simulated }}</span> {{ m.reason }}</li>{% endfor %}
+</ul></td></tr>{% endif %}</tbody>
+{% endfor %}
+</table></section>
+{% else %}<p class="muted">Aún no hay nada.</p>{% endif %}
 {% endblock %}

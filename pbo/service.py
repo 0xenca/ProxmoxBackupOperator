@@ -21,7 +21,7 @@ FILE_WAIT_SECONDS = 600  # lo que puede tardar el almacenamiento en enseñar una
 FORGET_SECONDS = 30 * 86400
 DELETE_TRIES = 5
 # Lo que hace falta para reconocer más tarde una copia que Proxmox ya ha hecho o está haciendo.
-TRACE = ("node", "storage", "reference", "running", "config_hash", "before", "requested", "upid")
+TRACE = ("node", "storage", "reference", "running", "config", "before", "requested", "upid")
 AUTO = "automático"
 
 
@@ -152,16 +152,16 @@ class Service:
         for g in guests:
             vmid = int(g["vmid"])
             name = g.get("name") or rules.config_name({}, g["type"], vmid)
-            chash, error = None, ""
+            options, error = None, ""
             try:
-                chash = rules.config_hash(api.config(g["node"], g["type"], vmid))
+                options = rules.config_options(api.config(g["node"], g["type"], vmid))
             except ProxmoxError as e:
                 if e.status is None:
                     raise
                 error = str(e)
             machines.append({"vmid": vmid, "name": name, "key": key_of(vmid, name), "node": g["node"],
                              "kind": g["type"], "running": g["running"], "lock": g.get("lock") or "",
-                             "config_hash": chash, "error": error})
+                             "config": options, "error": error})
 
         self._learn_copies(api, copies)
         with self.store.lock:
@@ -206,7 +206,7 @@ class Service:
         known = self.store.state["copies"].get(c["volid"], {})
         c["name"] = known.get("name")
         c["running"] = known.get("running")
-        c["config_hash"] = known.get("config_hash")
+        c["config"] = known.get("config")
         c["ours"] = bool(known.get("ours"))
         c["authorized"] = bool(known.get("authorized"))
         c["warned"] = bool(known.get("warned"))
@@ -230,17 +230,19 @@ class Service:
         for c in copies:
             with self.store.lock:
                 info = dict(self.store.state["copies"].get(c["volid"], {}))
-            if info.get("name") is not None or self.clock() < info.get("retry_at", 0) or unreachable >= 2:
+            if (info.get("name") is not None and "config" in info) or self.clock() < info.get("retry_at", 0) or unreachable >= 2:
                 continue
             try:
-                config = rules.parse_config(api.backup_config(c["node"], c["volid"]))
+                saved = rules.parse_config(api.backup_config(c["node"], c["volid"]))
             except ProxmoxError as e:
                 # Un archivo que no se deja leer no puede impedir que se revise todo lo demás.
                 unreachable += e.status is None
-                config = {}
-            if config:
+                saved = {}
+            if saved and info.get("name") is not None:
+                info["config"] = rules.config_options(saved)  # apuntada por una versión que no la guardaba
+            elif saved:
                 kind = "lxc" if "vzdump-lxc-" in c["volid"] or ":backup/ct/" in c["volid"] else "qemu"
-                info.update(name=rules.config_name(config, kind, c["vmid"]), config_hash=rules.config_hash(config),
+                info.update(name=rules.config_name(saved, kind, c["vmid"]), config=rules.config_options(saved),
                             running=self._was_running(api, c))
             else:
                 info["retry_at"] = self.clock() + 6 * 3600
@@ -297,7 +299,7 @@ class Service:
             excluded, days = self.machine_settings(m["key"])
             froms = list(self.store.state["log_from"].values())
             d = rules.decide(excluded=excluded, running=m["running"], copy=copy,
-                             last_used=self.store.state["usage"].get(str(m["vmid"])), current_hash=m["config_hash"],
+                             last_used=self.store.state["usage"].get(str(m["vmid"])), config=m["config"],
                              log_from=max(froms) if froms else None, frequency_days=days, now=self.clock(), tz=self.tz)
             return d, copy
 
@@ -470,7 +472,7 @@ class Service:
     def _record(self, cur: dict, copy: dict, status: str) -> dict:
         with self.store.lock:
             info = {"name": cur["name"], "time": cur["reference"], "running": cur["running"], "day": cur.get("day"),
-                    "config_hash": cur["config_hash"], "ours": True, "authorized": True, "warned": status != "OK"}
+                    "config": cur.get("config"), "ours": True, "authorized": True, "warned": status != "OK"}
             self.store.state["copies"][copy["volid"]] = info
             self.copies = [c for c in self.copies if c["volid"] != copy["volid"]] + [{
                 "volid": copy["volid"], "node": cur["node"], "vmid": cur["vmid"], "size": copy["size"],
@@ -503,11 +505,11 @@ class Service:
         node = guest["node"]
         if not any(s["storage"] == storage and s.get("active") for s in api.storages(node)):
             raise ProxmoxError(f"El almacenamiento «{storage}» no está conectado")
-        chash = rules.config_hash(api.config(node, guest["type"], cur["vmid"]))
+        options = rules.config_options(api.config(node, guest["type"], cur["vmid"]))
         before = [b["volid"] for b in api.backups(node, storage)]
         self._set(cur, node=node, storage=storage, reference=reference,
                   running=api.is_running(node, guest["type"], cur["vmid"]),
-                  config_hash=chash, before=before, requested=cur["attempt"] + 1)
+                  config=options, before=before, requested=cur["attempt"] + 1)
         try:
             upid = api.start_backup(node, cur["vmid"], name, storage, cur["protected"])
         except ProxmoxError as e:
@@ -578,7 +580,7 @@ class Service:
             for m in self.machines:
                 keep = rules.replacement(self.copies, m["vmid"], m["name"])
                 if keep:
-                    out += rules.superseded(self.copies, keep)
+                    out += rules.superseded(self.copies, keep, self.store.settings["keep_previous"])
             return sorted(out, key=lambda c: (c["vmid"], c["time"]))
 
     def clean(self, keep_volid: str, only: set[str] | None = None) -> tuple[list[str], list[str]]:
@@ -595,10 +597,12 @@ class Service:
                 _, copies = self._list_copies(api, nodes, storage)
             except ProxmoxError as e:
                 return deleted, problems + [str(e)]
+            with self.store.lock:
+                previous = self.store.settings["keep_previous"]
             keep = next((c for c in copies if c["volid"] == keep_volid), None)
             if keep is None:
                 return deleted, problems + ["la copia nueva ya no aparece en el almacenamiento"]
-            todo = [c for c in rules.superseded(copies, keep) 
+            todo = [c for c in rules.superseded(copies, keep, previous)
                     if self._may_delete(c) and c["volid"] not in failed and (only is None or c["volid"] in only)]
             if not todo:
                 return deleted, problems

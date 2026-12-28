@@ -1,7 +1,6 @@
 """Las reglas de Andre, sin red ni disco: cuándo copiar y qué borrar."""
 
 import hashlib
-import json
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -14,7 +13,11 @@ START_TASKS = {"qmstart", "vzstart", "qmresume", "vzresume", "qmreboot", "vzrebo
 # Tareas que cambian su contenido, aunque terminen mal.
 CHANGE_TASKS = {"qmrestore", "vzrestore", "qmrollback", "vzrollback", "qmcreate", "vzcreate", "qmmove", "move_volume"}
 
-_IGNORED_CONFIG = {"digest", "lock", "parent", "description", "snaptime", "vmstate", "lxc", "cipassword"}
+# Notas, datos internos de Proxmox y cosas que cambia él solo: no son cambios de la máquina.
+_IGNORED_CONFIG = {"digest", "lock", "parent", "description", "snaptime", "vmstate", "lxc", "cipassword", "meta", "vmgenid"}
+# Pueden llevar claves: se compara su huella y nunca se guardan ni se enseñan.
+_PRIVATE_CONFIG = {"args", "sshkeys", "ciuser", "cicustom"}
+PRIVATE = "huella:"
 
 
 def key_of(vmid, name) -> str:
@@ -33,10 +36,60 @@ def parse_config(text: str) -> dict:
     return out
 
 
-def config_hash(config: dict) -> str:
-    clean = {k: str(v) for k, v in config.items()
-             if k not in _IGNORED_CONFIG and not k.startswith(("unused", "lxc."))}
-    return hashlib.sha256(json.dumps(clean, sort_keys=True).encode()).hexdigest()
+def _plain(value: str) -> str:
+    """La misma opción se puede escribir de varias formas: 1 y on, 2 y 2.0, 1024M y 1G."""
+    if value.lower() in ("yes", "on", "true"):
+        return "1"
+    if value.lower() in ("no", "off", "false"):
+        return "0"
+    if re.fullmatch(r"\d+\.0+", value):
+        return value.split(".")[0]
+    m = re.fullmatch(r"(\d+)([KMGT])", value)
+    if m:
+        number, unit = int(m[1]), "KMGT".index(m[2])
+        while number and number % 1024 == 0 and unit < 3:
+            number, unit = number // 1024, unit + 1
+        return f"{number}{'KMGT'[unit]}"
+    return value
+
+
+def config_options(config: dict) -> dict[str, str]:
+    """La configuración, opción a opción, para poder comparar la de Proxmox con la guardada en una copia.
+
+    No importa el orden ni la forma de escribirlas, y se deja fuera lo que es solo informativo.
+    """
+    out = {}
+    for key, raw in config.items():
+        key, value = "ide2" if key == "cdrom" else key, str(raw).strip()
+        if key in _IGNORED_CONFIG or key.startswith(("unused", "lxc.")):
+            continue
+        if key in _PRIVATE_CONFIG:
+            out[key] = PRIVATE + hashlib.sha256(value.encode()).hexdigest()[:16]
+            continue
+        parts = value.split(",")
+        if len(parts) == 1 and "=" not in value:
+            out[key] = _plain(value)
+            continue
+        disc = "media=cdrom" in parts
+        for part in parts:
+            option, eq, v = part.partition("=")
+            if not eq:
+                option, v = "", part
+            if option in ("file", "volume"):
+                option = ""
+            if option == "ms-cert" or (disc and option == "size"):
+                continue
+            name = f"{key} {option}".strip()
+            out[name] = f"{out[name]},{_plain(v)}" if name in out else _plain(v)
+    return out
+
+
+def config_changes(before: dict[str, str], after: dict[str, str]) -> list[dict]:
+    """Qué opciones son distintas, con lo que había y lo que hay. Lo privado se nombra sin enseñarlo."""
+    def shown(v):
+        return "nada" if v is None else "oculto" if v.startswith(PRIVATE) else v
+    return [{"option": k, "before": shown(before.get(k)), "after": shown(after.get(k))}
+            for k in sorted(before.keys() | after.keys()) if before.get(k) != after.get(k)]
 
 
 def config_name(config: dict, kind: str, vmid: int) -> str:
@@ -57,9 +110,9 @@ def when(ts: float, tz: ZoneInfo) -> str:
 
 
 def decide(*, excluded: bool, running: bool, copy: dict | None, last_used: float | None,
-           current_hash: str | None, log_from: float | None, frequency_days: int,
+           config: dict | None, log_from: float | None, frequency_days: int,
            now: float, tz: ZoneInfo) -> Decision:
-    """`copy` es la última copia de este nombre e ID: time, running, config_hash."""
+    """`copy` es la última copia de este nombre e ID: time, running, config."""
     if excluded:
         return Decision(SKIP, "Está excluida.")
     if copy is None:
@@ -77,11 +130,13 @@ def decide(*, excluded: bool, running: bool, copy: dict | None, last_used: float
         return Decision(COPY, f"Se ha usado después de su última copia: estaba encendida el {when(last_used, tz)}.")
     if copy.get("running"):
         return Decision(COPY, "Su última copia se hizo con la máquina encendida y ahora está apagada.")
-    if copy.get("config_hash") and current_hash and copy["config_hash"] != current_hash:
-        return Decision(COPY, "Ha cambiado su configuración desde la última copia.")
+    changes = config_changes(copy["config"], config) if copy.get("config") and config else []
+    if changes:
+        names = ", ".join(c["option"] for c in changes[:3]) + (f" y {len(changes) - 3} más" if len(changes) > 3 else "")
+        return Decision(COPY, f"Ha cambiado su configuración desde la última copia: {names}.")
     if copy.get("running") is None or log_from is None or log_from > copy["time"]:
         return Decision(COPY, "Ante la duda: no hay registros para asegurar que no se ha usado desde su última copia.")
-    if not copy.get("config_hash") or not current_hash:
+    if not copy.get("config") or not config:
         return Decision(COPY, "Ante la duda: no se puede comparar su configuración con la de la última copia.")
     return Decision(SKIP, f"Está apagada y no se ha usado ni ha cambiado desde su última copia, del {last}.")
 
@@ -96,16 +151,20 @@ def newest(copies: list[dict], vmid: int, name: str) -> dict | None:
     return max(own, key=lambda c: c["time"], default=None)
 
 
-def superseded(copies: list[dict], keep: dict) -> list[dict]:
+def superseded(copies: list[dict], keep: dict, previous: int = 0) -> list[dict]:
     """Copias que sobran al existir `keep`: mismo nombre e ID, más antiguas y sin proteger.
 
     Una copia protegida va aparte y una con avisos no es de fiar: ninguna de las dos sustituye a otra.
+    De las anteriores se conservan las `previous` más nuevas que sean buenas.
     """
     if keep["protected"] or keep.get("warned") or keep["name"] is None or keep["size"] <= 0 or all(c["volid"] != keep["volid"] for c in copies):
         return []
-    return [c for c in copies
-            if c["volid"] != keep["volid"] and c["vmid"] == keep["vmid"] and c["name"] == keep["name"]
-            and not c["protected"] and c["time"] < keep["time"]]
+    older = [c for c in copies
+             if c["volid"] != keep["volid"] and c["vmid"] == keep["vmid"] and c["name"] == keep["name"]
+             and not c["protected"] and c["time"] < keep["time"]]
+    good = sorted((c for c in older if not c.get("warned") and c["size"] > 0), key=lambda c: c["time"], reverse=True)
+    kept = {c["volid"] for c in good[:previous]}
+    return [c for c in older if c["volid"] not in kept]
 
 
 def _slot(day, hhmm: str, tz: ZoneInfo) -> datetime:

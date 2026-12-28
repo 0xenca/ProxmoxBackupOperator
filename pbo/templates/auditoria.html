@@ -1,14 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Auditoría{% endblock %}
 {% block main %}
-<section class="head"><div><h1>Auditoría</h1><p class="muted">Quién hizo qué, cuándo y con qué resultado.</p></div></section>
-<div class="list">
+<section class="head"><h1>Auditoría</h1><span class="muted">Quién hizo qué, cuándo y con qué resultado.</span></section>
+{% if entries %}
+<section class="table"><table>
+<thead><tr><th>Fecha</th><th>Quién</th><th>Desde</th><th>Acción</th><th>Resultado</th><th>Sobre qué</th><th>Detalle</th></tr></thead><tbody>
 {% for e in entries %}
-<article class="card">
-  <div class="title"><h2>{{ e.action|capitalize }}</h2>{{ badge(e.result) }}</div>
-  <p class="wrap">{{ e.target }}{% if e.detail %}{{ '. ' if e.target }}{{ e.detail }}{% endif %}</p>
-  <p class="muted">{{ e.ts|when }}, {{ e.who }}{% if e.ip %}, desde {{ e.ip }}{% endif %}</p>
-</article>
-{% else %}<p class="muted">Aún no hay nada.</p>{% endfor %}
-</div>
+<tr><td class="date">{{ e.ts|short }}</td><td>{{ e.who }}</td><td class="num muted">{{ e.ip or '' }}</td><td class="name">{{ e.action|capitalize }}</td><td>{{ badge(e.result) }}</td><td class="full wrap">{{ e.target if e.target is not none }}</td><td class="full wrap muted">{{ e.detail or '' }}</td></tr>
+{% endfor %}
+</tbody></table></section>
+{% else %}<p class="muted">Aún no hay nada.</p>{% endif %}
 {% endblock %}

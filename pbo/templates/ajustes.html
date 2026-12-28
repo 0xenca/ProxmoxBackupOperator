@@ -9,7 +9,7 @@
 <form method="post" action="/ajustes/modo" class="stack">{{ csrf_field(csrf) }}
   <label class="check"><input type="radio" name="mode" value="simulacion"{{ ' checked' if settings.mode == 'simulacion' }}> <span><strong>Simulación.</strong> Enseña qué haría y no toca nada.</span></label>
   <label class="check"><input type="radio" name="mode" value="prueba"{{ ' checked' if settings.mode == 'prueba' }}> <span><strong>Prueba.</strong> Solo actúa en las máquinas que marques aquí:</span></label>
-  <div class="indent">{% for m in machines %}<label class="check"><input type="checkbox" name="test_machines" value="{{ m.key }}"{{ ' checked' if m.key in settings.test_machines }}> {{ m.name }} ({{ m.vmid }})</label>{% else %}<p class="muted">Conecta antes con Proxmox.</p>{% endfor %}</div>
+  <div class="indent pair">{% for m in machines %}<label class="check"><input type="checkbox" name="test_machines" value="{{ m.key }}"{{ ' checked' if m.key in settings.test_machines }}> {{ m.name }} ({{ m.vmid }})</label>{% else %}<p class="muted">Conecta antes con Proxmox.</p>{% endfor %}</div>
   <label class="check"><input type="radio" name="mode" value="real"{{ ' checked' if settings.mode == 'real' }}> <span><strong>Real.</strong> Copia y borra en todas las máquinas.</span></label>
   <label class="check indent"><input type="checkbox" name="confirm" value="1"> Confirmo que quiero el modo real</label>
   <button class="primary">Guardar modo</button>
@@ -18,8 +18,8 @@
 <section class="card"><h2>Conexión con Proxmox</h2>
 <p><a href="/conectar">Abrir el asistente</a>: crea el usuario de Proxmox paso a paso y comprueba sus permisos.</p>
 <form method="post" action="/ajustes/proxmox" class="stack">{{ csrf_field(csrf) }}
-  <label>Dirección (IP o nombre) <input name="host" value="{{ settings.proxmox.host }}" placeholder="192.168.1.10" autocapitalize="none" required></label>
-  <label>Puerto <input name="port" inputmode="numeric" value="{{ settings.proxmox.port }}" required></label>
+  <div class="pair"><label>Dirección (IP o nombre) <input name="host" value="{{ settings.proxmox.host }}" placeholder="192.168.1.10" autocapitalize="none" required></label>
+  <label>Puerto <input name="port" inputmode="numeric" value="{{ settings.proxmox.port }}" required></label></div>
   <label>Identificador del token <input name="token_id" value="{{ settings.proxmox.token_id }}" placeholder="copias@pve!app" autocapitalize="none" required></label>
   <label>Clave del token <input name="token" type="password" autocomplete="off"><small>{{ secret(has.proxmox_token) }}</small></label>
   <label>Certificado <select name="tls">
@@ -49,20 +49,21 @@
 
 <section class="card"><h2>Horario y frecuencia</h2>
 <form method="post" action="/ajustes/horario" class="stack">{{ csrf_field(csrf) }}
-  <label>Hora de la revisión <input name="time" type="time" value="{{ settings.schedule.time }}" required></label>
-  <fieldset><legend>Días</legend>{% for d in weekdays %}<label class="check"><input type="checkbox" name="weekdays" value="{{ loop.index0 }}"{{ ' checked' if loop.index0 in settings.schedule.weekdays }}> {{ d }}</label>{% endfor %}</fieldset>
-  <label>Zona horaria <input name="timezone" list="zones" value="{{ settings.schedule.timezone or 'UTC' }}" required></label>
+  <fieldset><legend>Días de revisión</legend><div class="inline">{% for d in weekdays %}<label class="check"><input type="checkbox" name="weekdays" value="{{ loop.index0 }}"{{ ' checked' if loop.index0 in settings.schedule.weekdays }}> {{ d }}</label>{% endfor %}</div></fieldset>
+  <div class="pair"><label>Hora <input name="time" type="time" value="{{ settings.schedule.time }}" required></label>
+  <label>Zona horaria <input name="timezone" list="zones" value="{{ settings.schedule.timezone or 'UTC' }}" required></label></div>
   <datalist id="zones">{% for z in timezones %}<option value="{{ z }}">{% endfor %}</datalist>
   <label>Máquinas siempre encendidas: copiar cada (días) <input name="frequency_days" inputmode="numeric" value="{{ settings.frequency_days }}" required><small>1 es diaria, 2 cada dos días, 7 semanal. En cada máquina puedes poner otra.</small></label>
   <label>Reintentos si falla (minutos de espera) <input name="retry_minutes" value="{{ settings.retry_minutes|join(', ') }}"><small>15, 60, 240 son tres reintentos: a los 15 minutos, 1 hora y 4 horas.</small></label>
   <button class="primary">Guardar horario</button>
 </form></section>
 
-<section class="card"><h2>Copias que no hizo esta app</h2>
-<form method="post" action="/ajustes/externas" class="stack">{{ csrf_field(csrf) }}
-  <label class="check"><input type="checkbox" name="manage_external" value="1"{{ ' checked' if settings.manage_external }}> <span>Permitir que también las borre sin preguntarme, cuando haya una más nueva de la misma máquina</span></label>
+<section class="card"><h2>Qué copias se conservan</h2>
+<form method="post" action="/ajustes/conservar" class="stack">{{ csrf_field(csrf) }}
+  <label>Copias anteriores de cada máquina, además de la última <input name="keep_previous" inputmode="numeric" value="{{ settings.keep_previous }}" required><small>0 guarda solo la última. Con 2 tendrás tres: la última y las dos anteriores. Las protegidas no cuentan y no se borran. Si bajas el número, las que sobren se borran al terminar bien la siguiente copia de cada máquina.</small></label>
+  <label class="check"><input type="checkbox" name="manage_external" value="1"{{ ' checked' if settings.manage_external }}> <span>Borrar también, sin preguntarme, las que sobren y no haya hecho esta app</span></label>
   <p class="muted">Si no lo marcas, te enseñará la lista en Copias y decidirás tú.</p>
-  <button class="primary">Guardar permiso</button>
+  <button class="primary">Guardar</button>
 </form></section>
 
 <section class="card"><h2>Avisos por Telegram</h2>
@@ -76,12 +77,12 @@
 
 <section class="card"><h2>Panel</h2>
 <form method="post" action="/ajustes/panel" class="stack">{{ csrf_field(csrf) }}
-  <label>Usuario <input name="username" value="{{ settings.panel.username }}" autocomplete="username" autocapitalize="none" required></label>
-  <label>Puerto <input name="port" inputmode="numeric" value="{{ settings.panel.port }}" required><small>Al cambiarlo, el panel se reinicia.</small></label>
+  <div class="pair"><label>Usuario <input name="username" value="{{ settings.panel.username }}" autocomplete="username" autocapitalize="none" required></label>
+  <label>Puerto <input name="port" inputmode="numeric" value="{{ settings.panel.port }}" required><small>Al cambiarlo, el panel se reinicia.</small></label></div>
   <label>IP de tu nginx <input name="trusted_proxy" value="{{ settings.panel.trusted_proxy }}" placeholder="192.168.1.20"><small>Sirve para apuntar en la auditoría desde dónde entras de verdad.</small></label>
   <label>Contraseña actual <input name="current_password" type="password" autocomplete="current-password"><small>Solo para cambiar el usuario o la contraseña.</small></label>
-  <label>Contraseña nueva <input name="new_password" type="password" autocomplete="new-password"></label>
-  <label>Repite la nueva <input name="repeat_password" type="password" autocomplete="new-password"></label>
+  <div class="pair"><label>Contraseña nueva <input name="new_password" type="password" autocomplete="new-password"></label>
+  <label>Repite la nueva <input name="repeat_password" type="password" autocomplete="new-password"></label></div>
   <button class="primary">Guardar panel</button>
 </form></section>
 </div>

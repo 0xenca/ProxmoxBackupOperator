@@ -131,6 +131,7 @@ class JsonLog:
 DEFAULT_SETTINGS = {
     "mode": "simulacion",  # simulacion | prueba | real
     "test_machines": [],  # claves "ID/nombre" que actúan de verdad en modo prueba
+    "keep_previous": 0,  # copias anteriores que se guardan de cada máquina, además de la última
     "manage_external": False,  # permiso general para borrar copias que no hizo la app
     "proxmox": {"host": "", "port": 8006, "token_id": "", "tls": "huella", "cert_pem": "", "storage": ""},
     "schedule": {"time": "03:00", "weekdays": [0, 1, 2, 3, 4, 5, 6], "timezone": ""},

@@ -1,11 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Conectar con Proxmox{% endblock %}
 {% macro state(n) %}{{ 'done' if step > n else 'now' if step == n else 'later' }}{% endmacro %}
-{% macro head(n, title) %}<div class="title"><span class="num" aria-hidden="true">{{ '✓' if step > n else n }}</span><h2>{{ title }}</h2></div>{% endmacro %}
+{% macro head(n, title) %}<div class="title"><span class="step-n" aria-hidden="true">{{ '✓' if step > n else n }}</span><h2>{{ title }}</h2></div>{% endmacro %}
 {% macro code(id, text, rows) %}<textarea class="code" id="{{ id }}" rows="{{ rows }}" readonly spellcheck="false" aria-label="Órdenes para Proxmox">{{ text }}</textarea><div><button type="button" data-copy="{{ id }}">Copiar</button></div>{% endmacro %}
 {% block main %}
-<section class="head"><div><h1>Conectar con Proxmox</h1>
-<p class="muted">Crea un usuario solo para esta app, con los permisos justos, y dalo de alta aquí.</p></div></section>
+<section class="head"><h1>Conectar con Proxmox</h1><span class="muted">Crea un usuario solo para esta app, con los permisos justos, y dalo de alta aquí.</span></section>
 
 <ol class="steps">
 <li class="card step {{ state(1) }}">
@@ -34,10 +33,10 @@
     <h3>c) Copia aquí la clave</h3>
     <p>La última orden enseña una tabla. La clave es lo que pone en <strong>value</strong>, y Proxmox solo la enseña una vez.</p>
     <form method="post" action="/ajustes/proxmox?desde=asistente" class="stack">{{ csrf_field(csrf) }}
-      <label>Dirección de tu Proxmox <input name="host" value="{{ settings.proxmox.host }}" placeholder="192.168.1.10" autocapitalize="none" required><small>La IP o el nombre, sin https:// ni puerto.</small></label>
-      <label>Puerto <input name="port" inputmode="numeric" value="{{ settings.proxmox.port }}" required></label>
-      <label>Identificador del token <input name="token_id" value="{{ settings.proxmox.token_id or api_user ~ '!' ~ api_token }}" autocapitalize="none" required></label>
-      <label>Clave (value) <input name="token" type="password" autocomplete="off"{{ ' required' if not has_token }}>{% if has_token %}<small>Ya hay una guardada. Déjalo vacío para no cambiarla.</small>{% endif %}</label>
+      <div class="pair"><label>Dirección de tu Proxmox <input name="host" value="{{ settings.proxmox.host }}" placeholder="192.168.1.10" autocapitalize="none" required><small>La IP o el nombre, sin https:// ni puerto.</small></label>
+      <label>Puerto <input name="port" inputmode="numeric" value="{{ settings.proxmox.port }}" required></label></div>
+      <div class="pair"><label>Identificador del token <input name="token_id" value="{{ settings.proxmox.token_id or api_user ~ '!' ~ api_token }}" autocapitalize="none" required></label>
+      <label>Clave (value) <input name="token" type="password" autocomplete="off"{{ ' required' if not has_token }}>{% if has_token %}<small>Ya hay una guardada. Déjalo vacío para no cambiarla.</small>{% endif %}</label></div>
       <input type="hidden" name="tls" value="{{ settings.proxmox.tls }}">
       <button class="primary">Dar de alta</button>
     </form>

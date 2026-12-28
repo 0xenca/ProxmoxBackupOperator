@@ -145,6 +145,14 @@ def test_wizard_explains_a_wrong_key(site, w):
     assert "rechaza el token" in site.get("/conectar").text
 
 
+def test_how_many_previous_copies_to_keep(site, w):
+    login(site)
+    for bad in ("", "-1", "x", "101"):
+        assert 'role="alert"' in post(site, "/ajustes/conservar", keep_previous=bad).text
+    assert "Guardado" in post(site, "/ajustes/conservar", keep_previous="3").text
+    assert w.store.settings["keep_previous"] == 3 and not w.store.settings["manage_external"]
+
+
 def test_manual_copy_and_machine_settings(site, w):
     w.pve.guest(100, "a")
     w.service.refresh()

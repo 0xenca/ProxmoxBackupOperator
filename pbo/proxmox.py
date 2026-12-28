@@ -106,7 +106,8 @@ class Proxmox:
         return self._get("/cluster/resources") or []
 
     def config(self, node: str, kind: str, vmid: int) -> dict:
-        return self._get(f"/nodes/{node}/{kind}/{vmid}/config") or {}
+        # Sin `current`, Proxmox mezcla los cambios pendientes de aplicar, que las copias no llevan.
+        return self._get(f"/nodes/{node}/{kind}/{vmid}/config", current=1) or {}
 
     def is_running(self, node: str, kind: str, vmid: int) -> bool:
         """Estado al momento. La lista general de Proxmox puede ir unos segundos por detrás."""

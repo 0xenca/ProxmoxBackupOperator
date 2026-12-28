@@ -100,11 +100,12 @@ La app no borra sin permiso las copias que no hizo ella. En **Copias** verás la
 
 Cosas que conviene saber:
 
-- **Se conserva la última copia** de cada nombre e ID. La anterior se borra cuando la nueva ha terminado bien y aparece en el almacenamiento.
+- **De fábrica se conserva solo la última copia** de cada nombre e ID. En Ajustes, «Qué copias se conservan», puedes guardar también varias anteriores. Lo que sobra se borra cuando la nueva ha terminado bien y aparece en el almacenamiento.
 - **Las protegidas van aparte.** No se borran nunca solas, y hacer una copia protegida no borra la normal. Proxmox permite 5 por máquina a este usuario, salvo que subas el límite en el almacenamiento.
 - **Si Proxmox termina con avisos** (`WARNINGS`), la app guarda las dos copias y te lo dice. La siguiente copia buena limpia las anteriores.
 - **Si cambias el nombre de una máquina**, cuenta como otra. Las copias con el nombre viejo solo se borran a mano.
 - **Ante la duda, copia.** Si faltan registros para saber si una máquina se ha usado, hace la copia.
+- **¿Por qué quiere copiarla?** En Máquinas, abre «Opciones»: verás el último uso que consta y qué opción de la configuración es distinta de la que guarda la copia.
 
 Dentro del contenedor tienes estas órdenes:
 

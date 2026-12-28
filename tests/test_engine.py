@@ -5,6 +5,7 @@ import threading
 import pytest
 
 from fake_proxmox import certificate
+from pbo import rules
 from pbo.service import NotAllowed
 
 DAY = 86400
@@ -76,6 +77,45 @@ def test_copied_running_and_now_off(w):
     assert "encendida y ahora está apagada" in w.decide(100).reason
 
 
+WINDOWS = {"agent": 1, "boot": "order=scsi0;ide2", "bios": "ovmf", "ostype": "win11",
+           "efidisk0": "local-lvm:vm-100-disk-0,efitype=4m,pre-enrolled-keys=1,size=4M",
+           "scsi0": "local-lvm:vm-100-disk-1,discard=on,iothread=1,size=1T",
+           "ide2": "local:iso/virtio.iso,media=cdrom,size=709474K", "net0": "virtio=BC:24:11:00:00:01,bridge=vmbr0"}
+
+
+def test_windows_off_and_untouched_is_not_copied(w):
+    """La configuración es la misma, aunque Proxmox la escriba de otra forma en la copia y en su API."""
+    w.pve.guest(100, "win", **WINDOWS)
+    w.pve.guests[100]["pending"] = {"memory": 8192, "ide2": "none,media=cdrom"}  # sin aplicar: tampoco está en la copia
+    w.pve.backup(100, 2, config={
+        "agent": "yes", "efidisk0": "file=local-lvm:vm-100-disk-0,size=4096K,pre-enrolled-keys=1,efitype=4m,ms-cert=2023",
+        "scsi0": "local-lvm:vm-100-disk-1,size=1024G,iothread=1,discard=1", "ide2": "local:iso/virtio.iso,media=cdrom",
+        "vmgenid": "otro", "meta": "creation-qemu=9.0.2"})
+    assert w.decide(100).action == "no", w.decide(100).reason
+
+
+def test_a_real_change_is_named_without_showing_secrets(w):
+    w.pve.guest(100, "win", **{**WINDOWS, "scsi0": "local-lvm:vm-100-disk-1,discard=on,iothread=1,size=2T"}, args="-clave s3creta")
+    w.pve.backup(100, 2, config={"scsi0": WINDOWS["scsi0"], "args": "-clave antigua"})
+    d = w.decide(100)
+    assert d.action == "copiar" and "args, scsi0 size" in d.reason
+    _, copy = w.service.decision(w.service.machine(100))
+    shown = rules.config_changes(copy["config"], w.service.machine(100)["config"])
+    assert {"option": "scsi0 size", "before": "1T", "after": "2T"} in shown
+    assert "antigua" not in str(shown) + str(w.store.state) and "s3creta" not in str(shown)
+
+
+def test_copies_known_by_an_older_version_are_compared_again(w):
+    w.pve.guest(100, "win", **WINDOWS)
+    volid = w.pve.backup(100, 2)
+    w.decide(100)
+    info = w.store.state["copies"][volid]
+    del info["config"]
+    info.update(config_hash="viejo", ours=True)
+    assert w.decide(100).action == "no" and info is not None
+    assert w.store.state["copies"][volid]["ours"]
+
+
 def test_doubt_means_copy(w):
     w.pve.guest(100, "a")
     w.pve.backup(100, 2, log=False)
@@ -139,6 +179,40 @@ def test_previous_is_deleted_after_new_one(w):
     kinds = [(m, p.split("/")[-1][:6]) for m, p, _ in w.pve.wrote()]
     assert [m for m, _ in kinds] == ["POST", "POST", "DELETE"]
     assert w.last()["deleted"] == old
+
+
+def test_keeps_as_many_previous_copies_as_asked(w):
+    w.store.settings["keep_previous"] = 2
+    w.pve.guest(100, "a")
+    protected = w.pve.backup(100, 9, protected=True)
+    made = []
+    for _ in range(5):
+        w.pve.start(100, ago=60, minutes=1)
+        w.review(), w.work()
+        made += [v for v in w.of(100) if v not in made and v != protected]
+        w.clock.advance(DAY)
+    assert set(w.of(100)) == {protected, *made[-3:]}
+    w.store.settings["keep_previous"] = 0
+    w.pve.start(100, ago=60, minutes=1)
+    w.review(), w.work()
+    assert len(w.of(100)) == 2 and protected in w.of(100)
+
+
+def test_a_copy_with_warnings_does_not_take_the_place_of_a_good_one():
+    def copy(day, **extra):
+        return {"volid": f"v{day}", "vmid": 1, "name": "a", "time": day, "size": 1, "protected": False, **extra}
+    copies = [copy(1), copy(2), copy(3, warned=True), copy(4)]
+    assert [c["volid"] for c in rules.superseded(copies, copies[3], 1)] == ["v1", "v3"]
+
+
+def test_kept_previous_copies_cannot_be_authorized_as_surplus(w):
+    w.store.settings["keep_previous"] = 1
+    w.pve.guest(100, "a")
+    volids = [w.pve.backup(100, d) for d in (1, 2, 3)]
+    w.decide(100)
+    assert w.service.authorize(volids) == [volids[2]]
+    w.service.clean_authorized()
+    assert set(w.of(100)) == set(volids[:2])
 
 
 def test_proxmox_own_pruning_is_always_off(w):

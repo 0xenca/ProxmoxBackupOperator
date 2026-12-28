@@ -119,7 +119,8 @@ class FakeProxmox:
                 return {"status": "running" if g["running"] else "stopped", "vmid": int(m[2])}
             m = re.fullmatch(r"/nodes/pve/(qemu|lxc)/(\d+)/config", path)
             if m:
-                return {**self.guests[int(m[2])]["config"], "digest": "x", "description": "nota"}
+                pending = {} if q.get("current") == "1" else self.guests[int(m[2])].get("pending", {})
+                return {**self.guests[int(m[2])]["config"], **pending, "digest": "x", "description": "nota"}
             if path == "/nodes/pve/storage":
                 return [{"storage": STORAGE, "type": self.storage_type, "shared": self.storage_shared, "active": int(self.storage_active),
                          "content": "backup"}]

@@ -1,48 +1,38 @@
 {% extends "base.html" %}
 {% block title %}Copias{% endblock %}
 {% block main %}
-<section class="head"><div><h1>Copias</h1>
-<p class="muted">Todas las que hay en «{{ settings.proxmox.storage or 'el almacenamiento' }}».</p></div></section>
-
+<section class="head"><h1>Copias</h1>
+  <span><strong>{{ rows|length }}</strong> en «{{ settings.proxmox.storage or 'el almacenamiento' }}»</span>
+  <span><strong>{{ rows|map(attribute='size')|sum|size }}</strong> en total</span></section>
 {% if deleting %}<p class="notice warn">Quedan {{ deleting }} copias autorizadas por borrar. Si alguna falla, se vuelve a intentar cada hora.</p>{% endif %}
 {% if pending %}
-<section class="card warnbox">
-  <h2>Copias antiguas que sobran</h2>
-  <p>No las hizo esta app y hay otra más nueva de la misma máquina. No se borrarán sin tu permiso.</p>
-  <form method="post" action="/copias/autorizar" class="stack">{{ csrf_field(csrf) }}
-    <ul class="plain">
-    {% for c in pending %}
-      <li><label class="check"><input type="checkbox" name="volid" value="{{ c.volid }}"{{ ' disabled' if not c.acts }}>
-        <span>{{ c.name }} ({{ c.vmid }}), del {{ c.time|when }}, {{ c.size|size }}{{ '. En simulación' if not c.acts }}</span></label></li>
-    {% endfor %}
-    </ul>
-    <p><strong>No se pueden recuperar.</strong> Se borrarán las que marques.</p>
-    <button class="danger">Borrar las marcadas</button>
-  </form>
-</section>
-{% endif %}
-
-<div class="grid">
+<form method="post" action="/copias/autorizar" id="sobran" class="card warnbox">{{ csrf_field(csrf) }}
+  <p><strong>Copias antiguas que sobran: {{ pending|length }}.</strong> No las hizo esta app y pasan de las que has elegido conservar. No se borran sin tu permiso.
+  {% if pending|selectattr('acts')|list %}Marca en la tabla las que quieras borrar. No se pueden recuperar.</p><div><button class="danger">Borrar las marcadas</button></div>
+  {% else %}En simulación no se puede borrar ninguna.</p>{% endif %}
+</form>{% endif %}
+{% set asked = pending|map(attribute='volid')|list %}
+{% if rows %}
+<section class="table"><table>
+<thead><tr><th>ID</th><th>Máquina</th><th>Fecha</th><th>Tamaño</th><th>Estado</th><th class="rest">Hecha por</th><th class="opt">Archivo</th><th></th></tr></thead><tbody>
 {% for c in rows %}
-<article class="card">
-  <div class="title"><h2>{{ c.name or 'Nombre desconocido' }} <span class="muted">{{ c.vmid }}</span></h2>
-    <span>{% if c.protected %}<span class="badge good">protegida</span>{% endif %}
-    {% if c.latest %}<span class="badge on">última</span>{% endif %}</span></div>
-  <p>{{ c.time|when }}, {{ c.size|size }}</p>
-  <p class="muted">{{ 'Hecha por esta app' if c.ours else 'No la hizo esta app' }}.
-    {% if c.name is none %}No se ha podido leer su nombre, así que no se borrará sola.{% elif not c.alive %}Ninguna máquina actual tiene este nombre e ID: solo se borra a mano.{% elif c.surplus and not c.protected %}Sobra: hay otra más nueva.{% endif %}</p>
-  <p class="file">{{ c.volid }}</p>
-  <div class="actions">
+<tr>
+  <td class="num muted">{{ c.vmid }}</td>
+  <td class="name">{{ c.name or 'Nombre desconocido' }}</td>
+  <td class="date">{{ c.time|short }}</td>
+  <td class="num">{{ c.size|size }}</td>
+  <td>{% if c.latest %}<span class="badge on">última</span>{% elif c.surplus and not c.protected %}<span class="badge warn">sobra</span>{% endif %}{% if c.protected %} <span class="badge good">protegida</span>{% endif %}</td>
+  <td class="muted{{ ' full' if c.name is none or not c.alive }}">{{ 'esta app' if c.ours else 'externa' }}{% if c.name is none %}. No se ha podido leer su nombre, así que no se borrará sola{% elif not c.alive %}. Ninguna máquina actual tiene este nombre e ID: solo se borra a mano{% endif %}</td>
+  <td class="file opt">{{ c.volid }}</td>
+  <td class="does">{% if c.acts and c.volid in asked %}<label class="check pick"><input type="checkbox" form="sobran" name="volid" value="{{ c.volid }}"> Marcar</label>{% endif %}
     <form method="post" action="/copias/proteger">{{ csrf_field(csrf) }}<input type="hidden" name="volid" value="{{ c.volid }}"><input type="hidden" name="protected" value="{{ 0 if c.protected else 1 }}">
-      <button{{ ' disabled' if not c.acts }}>{{ 'Desproteger' if c.protected else 'Proteger' }}</button></form>
-    {% if c.acts and not c.protected %}
-    <details class="confirm"><summary>Borrar</summary>
+      <button class="link"{{ ' disabled' if not c.acts }}>{{ 'Desproteger' if c.protected else 'Proteger' }}</button></form>
+    {% if c.acts and not c.protected %}<details class="pop"><summary>Borrar</summary>
       <form method="post" action="/copias/borrar" class="stack">{{ csrf_field(csrf) }}<input type="hidden" name="volid" value="{{ c.volid }}">
         <p>{% if c.latest %}<strong>Es la última copia de esta máquina.</strong> {% endif %}No se puede recuperar.</p>
-        <button class="danger">Sí, borrar</button></form></details>{% endif %}
-  </div>
-</article>
-{% else %}<p class="muted">No hay copias.</p>
+        <button class="danger">Sí, borrar</button></form></details>{% endif %}</td>
+</tr>
 {% endfor %}
-</div>
+</tbody></table></section>
+{% else %}<p class="muted">No hay copias.</p>{% endif %}
 {% endblock %}
