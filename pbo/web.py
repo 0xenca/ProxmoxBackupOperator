@@ -20,6 +20,7 @@ from .service import NotAllowed
 
 HERE = Path(__file__).parent
 COOKIE = "pbo_session"
+API_USER, API_TOKEN = "copias@pve", "app"
 MODES = {"simulacion": "Simulación", "prueba": "Prueba con máquinas elegidas", "real": "Real"}
 WEEKDAYS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
 SECURITY_HEADERS = {
@@ -110,6 +111,10 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
                     "configured": service.configured(), "refreshed_at": service.refreshed_at,
                     "ok": request.query_params.get("ok"), "error": request.query_params.get("error")}
             return templates.TemplateResponse(request, name, {**base, **ctx})
+
+    def origin(request: Request) -> str:
+        """El asistente usa los mismos formularios que Ajustes, y hay que volver a él."""
+        return "/conectar" if request.query_params.get("desde") == "asistente" else "/ajustes"
 
     def back(path: str, ok: str = "", error: str = "") -> RedirectResponse:
         query = f"?ok={quote(ok)}" if ok else f"?error={quote(error)}" if error else ""
@@ -284,6 +289,55 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
     def audit(request: Request, session=Depends(user)):
         return page(request, "auditoria.html", session, entries=store.audit_log.last(300), tab="auditoria")
 
+    # --- Asistente de conexión -------------------------------------------------------------------
+
+    @app.get("/conectar")
+    def wizard(request: Request, session=Depends(user)):
+        with store.lock:
+            p = dict(store.settings["proxmox"])
+            has_token = bool(store.secrets["proxmox_token"])
+        name = request.query_params.get("almacen", "").strip() or p["storage"]
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", name):
+            name = ""
+        filled = bool(p["host"] and p["token_id"] and has_token)
+        trusted = filled and (p["tls"] == "sistema" or bool(p["cert_pem"]))
+        offered = problem = None
+        checks, stores = [], []
+        if filled and not trusted:
+            try:
+                offered = proxmox.fingerprint(proxmox.fetch_certificate(p["host"], p["port"]))
+            except ProxmoxError as e:
+                problem = str(e)
+        elif trusted:
+            try:
+                checks, stores = check_access()
+            except ProxmoxError as e:
+                problem = str(e)
+        ready = any(s["ok"] for s in stores) and all(c["ok"] for c in checks)
+        step = 1 if not filled else 2 if not trusted else 3 if not ready else 4 if not p["storage"] else 5
+        user_id = p["token_id"].split("!")[0] or API_USER
+        return page(request, "conectar.html", session, step=step, almacen=name, offered=offered, problem=problem,
+                    checks=checks, stores=stores, commands=setup_commands(name or "ALMACENAMIENTO"), user_id=user_id,
+                    has_token=has_token, api_user=API_USER, api_token=API_TOKEN, tab="ajustes")
+
+    def check_access() -> tuple[list[dict], list[dict]]:
+        """Pregunta a Proxmox qué permisos tiene de verdad el token. Solo lee."""
+        api = service.client()
+        api.version()
+        checks = []
+        for path, label, needed, role in (("/vms", "Ver las máquinas y pedir copias", ["VM.Audit", "VM.Backup"], "CopiasMaquinas"),
+                                          ("/nodes", "Leer el registro de encendidos", ["Sys.Audit"], "CopiasNodos")):
+            missing = api.missing(path, needed)
+            checks.append({"label": label, "ok": not missing, "missing": missing, "path": path, "role": role})
+        nodes = [r["node"] for r in api.resources() if r.get("type") == "node" and r.get("status") == "online"]
+        found = {s["storage"]: s for n in nodes for s in api.storages(n)}
+        service.storages = sorted(found.values(), key=lambda s: s["storage"])
+        stores = []
+        for s in service.storages:
+            missing = api.missing(f"/storage/{s['storage']}", ["Datastore.Audit", "Datastore.AllocateSpace"])
+            stores.append({**s, "ok": not missing, "missing": missing})
+        return checks, stores
+
     # --- Ajustes -------------------------------------------------------------------------------
 
     @app.get("/ajustes")
@@ -304,7 +358,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
 
     def save(request, session, section: str, change) -> RedirectResponse:
         """Aplica `change(ajustes, claves)`; devuelve qué ha cambiado sin enseñar nunca las claves."""
-        path = "/ajustes"
+        path = origin(request)
         with store.lock:
             before, secrets_before = _flat(store.settings), dict(store.secrets)
             settings, secrets = _copy(store.settings), dict(store.secrets)
@@ -362,7 +416,7 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
         try:
             pem = proxmox.fetch_certificate(p["host"], p["port"])
         except ProxmoxError as e:
-            return back("/ajustes", error=str(e))
+            return back(origin(request), error=str(e))
 
         def change(s, k):
             if proxmox.fingerprint(pem) != data.get("fingerprint"):
@@ -511,6 +565,20 @@ def create_app(store, service, on_restart=lambda: None) -> FastAPI:
 
 async def _raw_form(request: Request):
     return await request.form()
+
+
+def setup_commands(storage: str) -> str:
+    """Lo que hay que pegar en la consola de Proxmox para crear el usuario con los permisos justos."""
+    return "\n".join([
+        'pveum role add CopiasMaquinas --privs "VM.Audit VM.Backup"',
+        'pveum role add CopiasAlmacen --privs "Datastore.Audit Datastore.AllocateSpace"',
+        'pveum role add CopiasNodos --privs "Sys.Audit"',
+        f'pveum user add {API_USER} --comment "Gestor de copias"',
+        f"pveum acl modify /vms --users {API_USER} --roles CopiasMaquinas",
+        f"pveum acl modify /storage/{storage} --users {API_USER} --roles CopiasAlmacen",
+        f"pveum acl modify /nodes --users {API_USER} --roles CopiasNodos",
+        f"pveum user token add {API_USER} {API_TOKEN} --privsep 0",
+    ])
 
 
 def text(data, name: str) -> str:

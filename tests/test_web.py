@@ -109,6 +109,42 @@ def test_first_setup_from_the_panel(site, w):
     assert "Se copiar" in site.get("/").text
 
 
+def test_wizard_from_start_to_end(site, w):
+    p = w.store.settings["proxmox"]
+    port = p["port"]
+    p.update(host="", cert_pem="", storage="", token_id="")
+    w.store.secrets["proxmox_token"] = ""
+    w.pve.guest(100, "a")
+    login(site)
+    assert "/conectar" in site.get("/").text
+    assert "pveum" not in site.get("/conectar?almacen=x;rm -rf").text, "un nombre raro no llega a las órdenes"
+    page = site.get("/conectar?almacen=nube").text
+    assert "pveum acl modify /storage/nube --users copias@pve --roles CopiasAlmacen" in page
+    assert "pveum user token add copias@pve app --privsep 0" in page
+
+    r = post(site, "/ajustes/proxmox?desde=asistente", host="127.0.0.1", port=str(port), token_id="copias@pve!app",
+             token=TOKEN, tls="huella")
+    assert r.url.path == "/conectar" and w.pve.calls == [], "la clave no sale hasta confirmar la huella"
+    print_ = re.search(r'name="fingerprint" value="([^"]+)"', r.text)[1]
+
+    w.pve.privs["/vms"] = ["VM.Audit"]
+    r = post(site, "/ajustes/huella?desde=asistente", fingerprint=print_)
+    assert "VM.Backup" in r.text and "pveum acl modify /vms --users copias@pve --roles CopiasMaquinas" in r.text
+    assert "Guardar y terminar" not in r.text
+    w.pve.privs["/vms"].append("VM.Backup")
+    assert "Guardar y terminar" in site.get("/conectar").text
+
+    r = post(site, "/ajustes/almacenamiento?desde=asistente", storage="nube")
+    assert "Conectado" in r.text and TOKEN not in r.text
+    assert w.pve.wrote() == [] and w.service.configured()
+
+
+def test_wizard_explains_a_wrong_key(site, w):
+    w.store.secrets["proxmox_token"] = "00000000-0000"
+    login(site)
+    assert "rechaza el token" in site.get("/conectar").text
+
+
 def test_manual_copy_and_machine_settings(site, w):
     w.pve.guest(100, "a")
     w.service.refresh()

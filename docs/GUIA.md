@@ -4,6 +4,8 @@ La app decide cuándo copiar cada máquina y le pide a Proxmox que lance su back
 
 > Hasta ahora solo se ha probado con un Proxmox de mentira. Empieza en simulación y sigue después con una sola máquina.
 
+> **Más fácil desde el panel:** instala primero la app (paso 2), entra y abre el **asistente** (Ajustes, Conexión con Proxmox). Te da las órdenes ya rellenas para copiar, te guía hasta conectar y comprueba los permisos. En ese caso puedes saltarte el paso 1 y la parte de conexión del paso 3.
+
 ## 1. Crear el usuario en Proxmox
 
 En la consola de tu servidor Proxmox, cambia `ALMACENAMIENTO` por el nombre que tiene en Proxmox el almacenamiento donde quieres las copias (lo ves en **Centro de datos, Almacenamiento**) y ejecuta:

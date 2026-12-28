@@ -12,3 +12,16 @@ if (location.pathname === "/") {
     } catch { /* sin conexión: se vuelve a intentar */ }
   }, 5000);
 }
+
+// Copiar órdenes. El portapapeles moderno solo funciona con HTTPS, así que hay un segundo camino.
+for (const button of document.querySelectorAll("button[data-copy]")) {
+  button.addEventListener("click", async () => {
+    const area = document.getElementById(button.dataset.copy);
+    let done = false;
+    try { await navigator.clipboard.writeText(area.value); done = true; } catch {
+      area.focus(); area.select(); done = document.execCommand("copy");
+    }
+    button.textContent = done ? "Copiado" : "Selecciónalo y cópialo a mano";
+    setTimeout(() => { button.textContent = "Copiar"; }, 2500);
+  });
+}

@@ -54,3 +54,12 @@ ul { margin: 0; padding-left: 20px; } ul.queue, ul.plain { list-style: none; pad
 .queue li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .login { max-width: 380px; padding-top: 12vh; }
+.steps { list-style: none; padding: 0; margin: 0; display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); max-width: 760px; }
+.step > .title { justify-content: start; align-items: center; }
+.num { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 600; border: 1px solid var(--line); color: var(--soft); }
+.step.now { border-color: var(--accent); } .step.now .num { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.step.done .num { background: var(--good-bg); color: var(--good); border-color: transparent; }
+.step.later { opacity: .65; }
+textarea.code { width: 100%; font: .82rem/1.5 ui-monospace, monospace; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); resize: vertical; white-space: pre; overflow-x: auto; }
+ol.how { margin: 0; padding-left: 22px; display: grid; gap: 6px; }
+.checks { list-style: none; padding: 0; display: grid; gap: 8px; }

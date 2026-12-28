@@ -88,7 +88,7 @@ class Proxmox:
         except (ValueError, AttributeError):
             raise ProxmoxError("Proxmox ha dado una respuesta que no se entiende") from None
 
-    def _get(self, path: str, _timeout: float | None = None, **params):
+    def _get(self, path: str, /, _timeout: float | None = None, **params):
         extra = {"timeout": _timeout} if _timeout else {}
         return self._call("GET", path, params=params, **extra)
 
@@ -96,6 +96,11 @@ class Proxmox:
 
     def version(self) -> str:
         return self._get("/version").get("version", "?")
+
+    def missing(self, path: str, needed: list[str]) -> list[str]:
+        """Permisos de `needed` que le faltan a este token en `path`."""
+        have = (self._get("/access/permissions", path=path) or {}).get(path) or {}
+        return [p for p in needed if p not in have]
 
     def resources(self) -> list[dict]:
         return self._get("/cluster/resources") or []

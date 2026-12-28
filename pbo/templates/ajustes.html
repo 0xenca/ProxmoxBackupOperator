@@ -16,6 +16,7 @@
 </form></section>
 
 <section class="card"><h2>Conexión con Proxmox</h2>
+<p><a href="/conectar">Abrir el asistente</a>: crea el usuario de Proxmox paso a paso y comprueba sus permisos.</p>
 <form method="post" action="/ajustes/proxmox" class="stack">{{ csrf_field(csrf) }}
   <label>Dirección (IP o nombre) <input name="host" value="{{ settings.proxmox.host }}" placeholder="192.168.1.10" autocapitalize="none" required></label>
   <label>Puerto <input name="port" inputmode="numeric" value="{{ settings.proxmox.port }}" required></label>

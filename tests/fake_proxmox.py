@@ -28,6 +28,8 @@ class FakeProxmox:
         self.tasks: dict[str, dict] = {}
         self.calls: list[tuple[str, str, dict]] = []
         self.storage_active = True
+        self.privs = {"/vms": ["VM.Audit", "VM.Backup"], "/nodes": ["Sys.Audit"],
+                      f"/storage/{STORAGE}": ["Datastore.Audit", "Datastore.AllocateSpace"]}
         self.storage_type, self.storage_shared = "cifs", 1
         self.fail_next: list[str] = []  # resultados con los que terminarán las próximas copias
         self.lose_response = False  # la copia se lanza, pero la respuesta se pierde
@@ -101,9 +103,11 @@ class FakeProxmox:
                 self._task_out(t)
             if path == "/version":
                 return {"version": "9.3.1"}
+            if path == "/access/permissions":
+                return {q["path"]: {p: 1 for p in self.privs.get(q["path"], [])}}
             if path == "/cluster/resources":
                 busy = {int(t["id"]) for t in self.tasks.values() if t.get("on_done")}
-                return [{"type": "node", "node": NODE, "status": "online"}] + [
+                return [{"type": "node", "node": NODE, "status": "online"}][:len(self.privs["/nodes"])] + [
                     {"type": g["type"], "vmid": v, "name": g["name"], "node": NODE,
                      # Igual que el Proxmox real: una máquina apagada parece encendida mientras se copia.
                      "status": "running" if g["running"] or self.stale.get(v, 0) > self.clock() or (v in busy and g["type"] == "qemu") else "stopped",

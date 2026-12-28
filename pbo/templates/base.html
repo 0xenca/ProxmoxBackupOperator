@@ -28,8 +28,8 @@
   {% endif %}
   {% if ok %}<p class="notice good" role="status">{{ ok }}</p>{% endif %}
   {% if error %}<p class="notice bad" role="alert">{{ error }}</p>{% endif %}
-  {% if not configured %}<p class="notice warn">Falta conectar con Proxmox. Hazlo en <a href="/ajustes">Ajustes</a>.</p>
-  {% elif connection.ok == false %}<p class="notice bad"><strong>Sin conexión desde el {{ connection.since|when }}.</strong> {{ connection.error }}. Los datos de abajo pueden ser antiguos y no se copiará nada hasta que vuelva.</p>{% endif %}
+  {% if not configured and request.url.path != "/conectar" %}<p class="notice warn">Falta conectar con Proxmox. <a href="/conectar">Abrir el asistente</a>, que te guía paso a paso.</p>
+  {% elif configured and connection.ok == false %}<p class="notice bad"><strong>Sin conexión desde el {{ connection.since|when }}.</strong> {{ connection.error }}. Los datos de abajo pueden ser antiguos y no se copiará nada hasta que vuelva.</p>{% endif %}
   {% block main %}{% endblock %}
 </main>
 <footer>Versión {{ version }}</footer>
