@@ -599,7 +599,8 @@ class Service:
                   running=api.is_running(node, guest["type"], cur["vmid"]),
                   config=options, before=before, requested=cur["attempt"] + 1)
         try:
-            upid = api.start_backup(node, cur["vmid"], name, storage, cur["protected"])
+            upid = api.start_backup(node, cur["vmid"], name, storage, cur["protected"],
+                                    rules.note_time(reference, self.tz))
         except ProxmoxError as e:
             if e.status is not None:
                 raise

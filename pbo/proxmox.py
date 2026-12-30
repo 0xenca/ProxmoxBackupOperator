@@ -140,13 +140,14 @@ class Proxmox:
 
     # --- Escritura: todas pasan por el guardián ----------------------------
 
-    def start_backup(self, node: str, vmid: int, name: str, storage: str, protected: bool) -> str:
+    def start_backup(self, node: str, vmid: int, name: str, storage: str, protected: bool, started: str) -> str:
         self.guard(vmid, name)
         data = {
             "vmid": vmid, "storage": storage, "mode": "snapshot", "compress": "zstd",
             # Proxmox borraría por su cuenta mirando solo el ID; de eso se encarga la app.
             "remove": 0,
-            "notes-template": "{{guestname}}",
+            # Proxmox rellena el nombre y el ID; la fecha no sabe ponerla, así que va ya escrita.
+            "notes-template": f"{{{{guestname}}}}, {{{{vmid}}}}, {started}",
         }
         if protected:
             data["protected"] = 1

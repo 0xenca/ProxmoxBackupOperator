@@ -189,6 +189,7 @@ class FakeProxmox:
         while volid in self.backups:
             now += 1
             volid = self._volid(g["type"], vmid, now)
+        notes = q.get("notes-template", "").replace("{{guestname}}", g["name"]).replace("{{vmid}}", str(vmid))
         result = self.fail_next.pop(0) if self.fail_next else "OK"
         upid = self.task("vzdump", vmid, now, self.task_seconds, result, TOKEN_ID,
                          self._log(vmid, g["type"], g["running"], volid))
@@ -198,7 +199,7 @@ class FakeProxmox:
             if (result == "OK" or result.startswith("WARN")) and not self.missing_file:
                 self.backups[volid] = {"volid": volid, "vmid": vmid, "ctime": now, "size": 4_000_000_000, "fresh": True,
                                        "protected": q.get("protected") == "1", "config": dict(g["config"]),
-                                       "notes": g["name"], "content": "backup", "format": "vma.zst"}
+                                       "notes": notes, "content": "backup", "format": "vma.zst"}
             if q.get("remove", "1") != "0":  # lo que haría Proxmox si la app no lo desactivara
                 for v in [v for v, b in self.backups.items() if b["vmid"] == vmid and v != volid]:
                     del self.backups[v]

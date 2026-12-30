@@ -124,6 +124,10 @@ def when(ts: float, tz: ZoneInfo) -> str:
     return datetime.fromtimestamp(ts, tz).strftime("%d/%m/%Y a las %H:%M")
 
 
+def note_time(ts: float, tz: ZoneInfo) -> str:
+    return datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def decide(*, excluded: bool, running: bool, copy: dict | None, last_used: float | None,
            config: dict | None, log_from: float | None, frequency_days: int,
            now: float, tz: ZoneInfo) -> Decision:

@@ -944,3 +944,13 @@ def test_node_that_is_off_leaves_doubt_until_it_is_copied(w):
     w.review(), w.work()
     w.clock.advance(DAY)
     assert w.decide(100).action == rules.SKIP, "no se repite cada día mientras siga apagado"
+
+
+def test_note_has_name_id_and_start_of_the_backup(w):
+    w.store.settings["schedule"]["timezone"] = "Europe/Madrid"
+    w.pve.guest(105, "de13-axxxx")
+    w.service.refresh()
+    w.service.copy_now(105, "admin")
+    w.clock.advance(3600)  # lo que espera en la cola no cuenta
+    w.work()
+    assert w.pve.backups[w.of(105)[0]]["notes"] == "de13-axxxx, 105, 2026-12-28 05:00:00"
