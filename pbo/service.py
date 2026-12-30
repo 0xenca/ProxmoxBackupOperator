@@ -550,7 +550,18 @@ class Service:
             copy = self._find_new_copy(cur, storage, FILE_WAIT_SECONDS)
             if copy is None:
                 raise ProxmoxError("Proxmox dice que terminó, pero la copia no aparece en el almacenamiento")
+        self._date_note(cur, storage, copy)
         return self._record(cur, copy, status)
+
+    def _date_note(self, cur: dict, storage: str, copy: dict) -> None:
+        """Completa la nota con la hora que Proxmox registró para la copia. Si no se puede, la copia vale igual."""
+        if not copy.get("ctime"):
+            return
+        notes = f"{cur['name']}, {cur['vmid']}, {rules.note_time(copy['ctime'], self.tz)}"
+        try:
+            self.client().set_notes(cur["node"], storage, copy["volid"], notes, cur["vmid"], cur["name"])
+        except (ProxmoxError, WriteBlocked) as e:
+            log.warning("No se ha podido poner la hora en la nota de %s: %s", copy["volid"], e)
 
     @staticmethod
     def _good(status: str) -> bool:

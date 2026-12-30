@@ -177,7 +177,7 @@ def test_previous_is_deleted_after_new_one(w):
     w.review(), w.work()
     assert len(w.of(100)) == 1 and w.of(100) != old
     kinds = [(m, p.split("/")[-1][:6]) for m, p, _ in w.pve.wrote()]
-    assert [m for m, _ in kinds] == ["POST", "POST", "DELETE"]
+    assert [m for m, _ in kinds] == ["POST", "PUT", "POST", "PUT", "DELETE"]
     assert w.last()["deleted"] == old
 
 
@@ -944,3 +944,22 @@ def test_node_that_is_off_leaves_doubt_until_it_is_copied(w):
     w.review(), w.work()
     w.clock.advance(DAY)
     assert w.decide(100).action == rules.SKIP, "no se repite cada día mientras siga apagado"
+
+
+def test_note_has_name_id_and_the_time_proxmox_recorded(w):
+    w.store.settings["schedule"]["timezone"] = "Europe/Madrid"
+    w.pve.guest(105, "de13-axxxx")
+    w.pve.start_delay = 95  # Proxmox tarda en empezarla desde que se le pide
+    w.service.refresh()
+    w.service.copy_now(105, "admin")
+    w.work()
+    copy = w.pve.backups[w.of(105)[0]]
+    assert copy["notes"] == "de13-axxxx, 105, 2026-12-28 04:01:35"
+
+
+def test_backup_is_good_even_if_its_note_cannot_be_dated(w):
+    w.pve.guest(105, "a")
+    w.pve.fail_notes = True
+    w.review(), w.work()
+    assert w.last()["result"] == "correcto" and len(w.of(105)) == 1
+    assert w.pve.backups[w.of(105)[0]]["notes"] == "a, 105"

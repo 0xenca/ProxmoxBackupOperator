@@ -36,6 +36,8 @@ class FakeProxmox:
         self.hide_new = 0  # listados en los que la copia nueva aún no aparece
         self.missing_file = False  # la tarea dice OK, pero no deja archivo
         self.fail_delete = False
+        self.fail_notes = False
+        self.start_delay = 0  # lo que tarda en empezar una copia desde que se le pide
         self.down = False
         self.break_paths = []  # rutas que cortan la conexión
         self.stale = {}  # máquinas que la lista general enseña encendidas aunque ya no lo estén
@@ -172,7 +174,12 @@ class FakeProxmox:
         if not b:
             raise ApiError(500, "volume does not exist")
         if method == "PUT":
-            b["protected"] = q["protected"] == "1"
+            if "protected" in q:
+                b["protected"] = q["protected"] == "1"
+            if "notes" in q:
+                if self.fail_notes:
+                    raise ApiError(403, "Permission check failed")
+                b["notes"] = q["notes"]
             return None
         if b["protected"]:
             raise ApiError(500, "can't remove protected backup")
@@ -184,13 +191,15 @@ class FakeProxmox:
     def _vzdump(self, q):
         vmid = int(q["vmid"])
         g = self.guests[vmid]
-        now = int(self.clock())
+        asked = int(self.clock())
+        now = asked + self.start_delay
         volid = self._volid(g["type"], vmid, now)
         while volid in self.backups:
             now += 1
             volid = self._volid(g["type"], vmid, now)
+        notes = q.get("notes-template", "").replace("{{guestname}}", g["name"]).replace("{{vmid}}", str(vmid))
         result = self.fail_next.pop(0) if self.fail_next else "OK"
-        upid = self.task("vzdump", vmid, now, self.task_seconds, result, TOKEN_ID,
+        upid = self.task("vzdump", vmid, asked, self.start_delay + self.task_seconds, result, TOKEN_ID,
                          self._log(vmid, g["type"], g["running"], volid))
 
         def finish():
@@ -198,7 +207,7 @@ class FakeProxmox:
             if (result == "OK" or result.startswith("WARN")) and not self.missing_file:
                 self.backups[volid] = {"volid": volid, "vmid": vmid, "ctime": now, "size": 4_000_000_000, "fresh": True,
                                        "protected": q.get("protected") == "1", "config": dict(g["config"]),
-                                       "notes": g["name"], "content": "backup", "format": "vma.zst"}
+                                       "notes": notes, "content": "backup", "format": "vma.zst"}
             if q.get("remove", "1") != "0":  # lo que haría Proxmox si la app no lo desactivara
                 for v in [v for v, b in self.backups.items() if b["vmid"] == vmid and v != volid]:
                     del self.backups[v]

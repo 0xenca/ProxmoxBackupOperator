@@ -146,7 +146,8 @@ class Proxmox:
             "vmid": vmid, "storage": storage, "mode": "snapshot", "compress": "zstd",
             # Proxmox borraría por su cuenta mirando solo el ID; de eso se encarga la app.
             "remove": 0,
-            "notes-template": "{{guestname}}",
+            # La hora de la copia no se sabe hasta que Proxmox la empieza: se añade al terminar.
+            "notes-template": "{{guestname}}, {{vmid}}",
         }
         if protected:
             data["protected"] = 1
@@ -160,6 +161,10 @@ class Proxmox:
         self.guard(vmid, name)
         self._call("PUT", f"/nodes/{node}/storage/{quote(storage)}/content/{quote(volid, safe='')}",
                    data={"protected": int(protected)})
+
+    def set_notes(self, node: str, storage: str, volid: str, notes: str, vmid: int, name: str) -> None:
+        self.guard(vmid, name)
+        self._call("PUT", f"/nodes/{node}/storage/{quote(storage)}/content/{quote(volid, safe='')}", data={"notes": notes})
 
     def stop_task(self, node: str, upid: str) -> None:
         self._call("DELETE", f"/nodes/{node}/tasks/{quote(upid, safe='')}")
